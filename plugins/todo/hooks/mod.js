@@ -88,6 +88,10 @@ export function summary(pane) {
   return `Review: ${pane.done} done, ${pane.notes} notes, ${pane.retagged} retagged`
 }
 
+// The session a stored view is drawn for: the id read last, which a /clear changes while the view is
+// kept; the view's own after a reload, until the next read.
+const meOf = (view) => mainSession ?? view.me ?? null
+
 // Refreshes the open items and shows the band for BAND_MS; a timer redraws once it lapses.
 async function showBand($, root, here) {
   let loaded = { items: [], owners: {}, order: [], notes: {} }
@@ -112,7 +116,7 @@ async function renderBand($, e, next) {
   const mine = view.items.filter((item) => ['mine', 'agent'].includes(labelOf(item, view.owners ?? {}))).length
   return Box({ gap: 1, children: [
     Text({ dimColor: true, children: mine === 0 ? `Todo: ${view.items.length} open` : `Todo: ${mine} mine · ${view.items.length} open` }),
-    Button({ key: 'review', label: 'review', hotkey: 'r', plain: true, onPress: () => openPane($, view.root, view.here, view.me ?? null) }),
+    Button({ key: 'review', label: 'review', hotkey: 'r', plain: true, onPress: () => openPane($, view.root, view.here, meOf(view)) }),
   ] })
 }
 
@@ -136,17 +140,18 @@ async function refreshPane($, keep, counts = {}) {
   const view = await getView($)
   if (view.pane === null) return
   let loaded = { items: view.items, owners: view.owners ?? {}, order: view.order, notes: view.notes }
-  try { loaded = await loadView(modsIo($), view.root, { me: view.me ?? null, here: view.here }) } catch { /* keep what was shown */ }
+  const me = meOf(view)
+  try { loaded = await loadView(modsIo($), view.root, { me, here: view.here }) } catch { /* keep what was shown */ }
   const pane = { ...view.pane, ...counts, noteFor: null, tagsFor: null, draft: null }
   if (loaded.items.length === 0) {
-    await setView($, (v) => ({ ...v, ...loaded, pane: null }))
+    await setView($, (v) => ({ ...v, me, ...loaded, pane: null }))
     await $.ui.close({ id: PANE })
     $.ui.toast(summary(pane))
     return
   }
   const found = keep === null ? -1 : loaded.items.indexOf(keep)
   const index = found >= 0 ? found : Math.min(view.pane.index, loaded.items.length - 1)
-  await setView($, (v) => ({ ...v, ...loaded, pane: { ...pane, index } }))
+  await setView($, (v) => ({ ...v, me, ...loaded, pane: { ...pane, index } }))
 }
 
 // j, k, g and e: the new index from the old one and the list length, clamped, never wrapping.
@@ -506,11 +511,16 @@ export function contextFor(marker) {
 // The main loop's events carry no agentId; a subagent's do.
 const inSubagent = (e) => e?.agentId != null
 
+// The session's short id as the host answers it now; null when the read fails or the id is not hex.
+async function readId($) {
+  try { return store.shortId(await $.session.id()) } catch { return null }
+}
+
 // Reads the main session's short id into mainSession (null when the read fails or the id is not hex).
 // After a /clear the first read under the new id carries the open items over to it, in one locked
 // write; a refusal (a lock held too long, a symlinked list) leaves them as they were and the next read retries.
 async function refreshSession($) {
-  try { mainSession = store.shortId(await $.session.id()) } catch { mainSession = null }
+  mainSession = await readId($)
   if (clearedFrom === null || mainSession === null || clearedFrom === mainSession) return mainSession
   const from = clearedFrom
   clearedFrom = null
@@ -532,10 +542,11 @@ async function tryRefresh($) {
 }
 
 // The session an event's items belong to: the main session's. Inside a subagent the id kept from the
-// main loop is used, so the item carries it whatever `$.session.id()` answers in that loop.
+// main loop is used, so the item carries it whatever `$.session.id()` answers in that loop; with none
+// kept, the id is read for this one item only: a subagent's event never sets mainSession or carries items over.
 async function sessionFor($, e) {
   if (!inSubagent(e)) return refreshSession($)
-  return mainSession ?? refreshSession($)
+  return mainSession ?? readId($)
 }
 
 // The subagent type an event's items are labelled with; null on the main loop, 'subagent' when the
@@ -647,7 +658,9 @@ async function autocomplete($, e, next) {
   }
 }
 
+// A subagent's turn, should the engine start one, neither resets the count nor reads the session id.
 async function turnStart($, e, next) {
+  if (inSubagent(e)) return next(e)
   turnAdds = 0
   await tryRefresh($)
   return next(e)

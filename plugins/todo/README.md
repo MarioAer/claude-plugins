@@ -35,7 +35,7 @@ If another skill or command already uses the name `todo`, use `/todo:capture`.
   - 2026-11-20: done by claude, session 9f8e7d6c
 ```
 
-- The branch is omitted outside git and on a detached HEAD.
+- The branch is omitted outside git and on a detached HEAD. A `,` or `)` in a branch or worktree name is dropped, so the line stays readable.
 - `worktree:` names the linked worktree (its folder name) the item is tied to. It hides nothing; it shows as a detail and is one way an item becomes forgotten.
 - `session:` is the first 8 characters of the session that captured the item; `agent:` is the type of the subagent that did, when one did. Items from before 0.9 have neither.
 - `by: claude` marks items Claude added on its own: concrete, out-of-scope work found during a task, at most two per task, and questions it parks with `#question`.

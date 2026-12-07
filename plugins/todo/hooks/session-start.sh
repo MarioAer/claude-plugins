@@ -45,8 +45,9 @@ reminder() {
     */.git) root=${common%/.git} ;;
     *) root=$top ;;
     esac
+    # A worktree's name is its folder name without the characters a metadata field cannot hold.
     here=
-    [ "$top" != "$root" ] && here=${top##*/}
+    [ "$top" != "$root" ] && here=${top##*/} && here=${here//[,)]/}
   else
     case "/$cwd/" in
     */.claude/* | */.git/*) return 0 ;;
@@ -68,7 +69,10 @@ reminder() {
       'worktree '*) path=${line#worktree } prunable=0 ;;
       prunable*) prunable=1 ;;
       '')
-        [ -n "$path" ] && [ "$prunable" = 0 ] && [ "$path" != "$root" ] && live_names+="${path##*/}"$'\n'
+        if [ -n "$path" ] && [ "$prunable" = 0 ] && [ "$path" != "$root" ]; then
+          path=${path##*/}
+          live_names+="${path//[,)]/}"$'\n'
+        fi
         path=''
         ;;
       esac
@@ -187,8 +191,9 @@ reminder() {
 input=$(cat)
 context=$RULE
 me=
-if [[ "$input" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([0-9a-f]{8}) ]]; then
-  me=${BASH_REMATCH[1]}
+if [[ "$input" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([0-9a-fA-F]{8}) ]]; then
+  # Lowercase, as the mod stamps it (bash 3.2 has no ${var,,}).
+  me=$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-F' 'a-f')
   context+=" Todo session: $me."
 fi
 if [[ "$input" =~ \"source\"[[:space:]]*:[[:space:]]*\"(resume|clear|compact)\" ]] &&

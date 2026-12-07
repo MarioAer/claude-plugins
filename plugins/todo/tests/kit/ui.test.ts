@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted, TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { host, typed, todoFile, TODAY } from './host'
+import { host, typed, ended, todoFile, TODAY } from './host'
 import type { HostOptions } from './host'
 
 const SURFACES = ['terminal', 'desktop'] as const
@@ -634,6 +634,19 @@ each('after done the refreshed pane still groups by ownership, the viewer rebuil
   await ui.press({ key: 'done' })   // the cursor is on "mine one", the only Mine item
   expect(await headingsOf(ui)).toEqual(['My subagents', 'Other sessions'])   // the ten-row window ends before Forgotten
   expect(await cursor(ui)).toBe('1. sub one')
+  await ui.unmount()
+})
+
+each('after a /clear the refreshed pane groups by the new session id, not the one it was opened with', async (surface, $, on) => {
+  const { h, ui } = await review(surface, $, on, MIXED)
+  await $.session.end(ended('clear'))
+  h.sessionId = '9f8e7d6c-0000-4000-8000-000000000000'
+  await $.turn.start({ text: 'go', turnId: 't1' })   // carries the 1a2b3c4d items over to 9f8e7d6c
+  await ui.press({ key: 'done' })                     // the line under the cursor was restamped: nothing closes, the pane re-reads
+  expect(h.toasts.at(-1)).toBe('Todo item changed on disk: mine one')
+  const headings = await headingsOf(ui)
+  expect(headings).toContain('Mine')
+  expect(headings).not.toContain('Other sessions')   // every item but the forgotten one is now this session's
   await ui.unmount()
 })
 

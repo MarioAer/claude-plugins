@@ -21,6 +21,7 @@ const FILE = [
   `- [ ] gone one (${TODAY}, worktree: dead, session: ${OTHER})`,
   `- [ ] mine one (${TODAY}, branch: a, worktree: a, session: ${ME}, by: claude)`,
   `- [ ] their b (${TODAY}, worktree: b, session: ${OTHER})`,
+  `- [ ] their odd (${TODAY}, worktree: cd, session: ${OTHER})`,   // the worktree's folder is "c,d)"
   `- [ ] sub work (${TODAY}, session: ${ME}, agent: Explore, by: claude)`,
   `- [ ] their a (${TODAY}, worktree: a, session: ${OTHER}, tags: x)`,
   `- [ ] stale one (2020-01-01, session: ${OTHER})`,
@@ -40,6 +41,7 @@ git(repo, 'init', '-q', '-b', 'main')
 git(repo, 'commit', '-q', '--allow-empty', '-m', 'init')
 git(repo, 'worktree', 'add', '-q', '-b', 'a', join(repo, '.claude/worktrees/a'))
 git(repo, 'worktree', 'add', '-q', '-b', 'b', join(repo, '.claude/worktrees/b'))
+git(repo, 'worktree', 'add', '-q', '-b', 'c', join(repo, '.claude/worktrees/c,d)'))
 mkdirSync(join(repo, '.todo'))
 writeFileSync(join(repo, '.todo/todo.md'), FILE)
 test.after(() => rmSync(work, { recursive: true, force: true }))
@@ -66,10 +68,15 @@ async function fromStore(cwd) {
   return `Open todo items: yours (${yours.length}):${numbered(yours)} Other sessions (${others.length}):${numbered(others)} Forgotten: ${forgotten}.`
 }
 
-for (const [name, cwd] of [['a worktree', join(repo, '.claude/worktrees/a')], ['the main checkout', repo]]) {
+const CASES = [
+  ['a worktree', join(repo, '.claude/worktrees/a')],
+  ['a worktree with a comma and a parenthesis in its name', join(repo, '.claude/worktrees/c,d)')],
+  ['the main checkout', repo],
+]
+for (const [name, cwd] of CASES) {
   test(`the reminder and the store label every item alike in ${name}`, async () => {
     const want = await fromStore(cwd)
-    assert.match(want, /yours \(2\): 1\. .* Other sessions \(5\): .* Forgotten: 2\./)   // the fixture reaches every label
+    assert.match(want, /yours \(2\): 1\. .* Other sessions \(6\): .* Forgotten: 2\./)   // the fixture reaches every label
     assert.equal(reminder(cwd), want)
   })
 }

@@ -171,7 +171,8 @@ session_start not-a-hex-id compact "$RREPO/.claude/worktrees/a"
 check_reminder "a non-hex session id adds no id line" "$(context_of "$out" | grep -c 'Todo session:')" 0
 check_reminder "a non-hex session id owns nothing" "$(context_of "$out" | grep -c 'yours')" 0
 session_start 1A2B3C4D compact "$RREPO/.claude/worktrees/a"
-check_reminder "an uppercase session id adds no id line" "$(context_of "$out" | grep -c 'Todo session:')" 0
+check_reminder "an uppercase session id is told in lowercase, as the mod stamps it" "$(context_of "$out" | grep -c " Todo session: $ME\.")" 1
+check_reminder "an uppercase session id owns the lowercase items" "$(context_of "$out" | grep -c 'yours (2)')" 1
 {
   printf '# Todo\n\n'
   for n in 1 2 3 4 5 6 7 8 9; do printf -- '- [ ] item %s (%s, session: %s)\n' "$n" "$TODAY" "$ME"; done

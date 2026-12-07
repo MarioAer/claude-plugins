@@ -85,7 +85,7 @@ test('list: items, empty file, missing file', async () => {
 })
 
 import { readFile, utimes, rmdir, access } from 'node:fs/promises'
-import { add, HEADER as H, DATA_NOTE, MAX_LEN } from '../../hooks/store.js'
+import { add, fieldValue, worktreeName, HEADER as H, DATA_NOTE, MAX_LEN } from '../../hooks/store.js'
 
 const io = () => nodeIo({ today: '2026-01-01' })
 const read = (dir) => readFile(join(dir, '.todo/todo.md'), 'utf8')
@@ -97,6 +97,23 @@ test('add: first add creates folder, .gitignore, header and the line', async () 
   assert.equal(await readFile(join(dir, '.todo/.gitignore'), 'utf8'), '*\n')
   assert.equal(await read(dir), `${H}- [ ] add tests (2026-01-01, branch: main)\n`)
   await assert.rejects(access(join(dir, '.todo/.lock')))
+})
+
+test('add: a comma or closing parenthesis in the branch is dropped, so the line still parses', async () => {
+  const dir = await scratch()
+  await add(io(), { root: dir, branch: 'feat(todo),x', session: '1a2b3c4d', text: 'odd branch', byClaude: false })
+  const line = (await read(dir)).trimEnd().split('\n').at(-1)
+  assert.equal(line, '- [ ] odd branch (2026-01-01, branch: feat(todox, session: 1a2b3c4d)')
+  assert.equal(itemSession(line.slice(6)), '1a2b3c4d')
+  await add(io(), { root: dir, branch: '),', text: 'no branch left', byClaude: false })
+  assert.match(await read(dir), /- \[ \] no branch left \(2026-01-01\)\n$/)
+})
+
+test('fieldValue and worktreeName: one field value, whatever the name holds', () => {
+  assert.equal(fieldValue('a,b)c\n'), 'abc')
+  assert.equal(fieldValue(null), '')
+  assert.equal(worktreeName('/repo/.claude/worktrees/w,t)'), 'wt')
+  assert.equal(agentLabel('),'), 'subagent')
 })
 
 test('add: by claude, no branch, appends after a missing trailing newline', async () => {

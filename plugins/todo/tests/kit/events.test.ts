@@ -367,6 +367,30 @@ test('a subagent call carries the id read at session.start whatever the host ans
   expect(h.files.get(todoFile())).toContain(`- [ ] inside (${TODAY}, branch: main, session: ${SID}, agent: Explore, by: claude)\n`)
 })
 
+test("a subagent's turn.start neither reads the session id nor resets the turn count", async ($, on) => {
+  const h = host(on, { agents: [{ id: 'ag1', type: 'Explore' }] })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  await $.turn.start(turn)
+  await $.command.run(slash('one'))
+  h.sessionId = NEW_ID
+  await $.turn.start({ ...turn, agentId: 'ag1' })
+  await $.tool.call({ ...skillCall('todo:capture', 'inside'), agentId: 'ag1' })
+  expect(h.files.get(todoFile())).toContain(`- [ ] inside (${TODAY}, branch: main, session: ${SID}, agent: Explore, by: claude)\n`)
+  expect((await $.turn.complete({ ...done, answer: 'A' })).text).toBe('Todo: +2 this turn · 2 open')
+})
+
+test("a subagent's add with no id kept stamps the id it reads and leaves a pending carry-over to the main loop", async ($, on) => {
+  const h = host(on, { agents: [{ id: 'ag1', type: 'Explore' }] })
+  await $.session.end(ended('clear'))   // nothing read yet: the carry-over waits, from the id the event names
+  h.files.set(todoFile(), `# Todo\n\n- [ ] kept (${TODAY}, session: ${SID})\n`)
+  h.sessionId = NEW_ID
+  await $.tool.call({ ...skillCall('todo:capture', 'inside'), agentId: 'ag1' })
+  expect(h.files.get(todoFile())).toContain(`- [ ] kept (${TODAY}, session: ${SID})\n`)
+  expect(h.files.get(todoFile())).toContain(`- [ ] inside (${TODAY}, branch: main, session: 9f8e7d6c, agent: Explore, by: claude)\n`)
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] kept (${TODAY}, session: 9f8e7d6c)\n`)
+})
+
 test("/todo list shows another worktree's item under Other sessions and /todo done closes it", async ($, on) => {
   const h = host(on, { ...inA, files: { [todoFile()]: OTHER } })
   expect((await $.command.run(typed('list'))).text).toBe('Other sessions\n1. fix login (worktree b)')

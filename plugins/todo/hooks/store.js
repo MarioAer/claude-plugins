@@ -77,10 +77,21 @@ export function shortId(id) {
   return SESSION_ID.test(head) ? head : null
 }
 
-// A subagent type as one field value: no comma or parenthesis; 'subagent' when nothing is left.
+// A name as one metadata field value: no comma, closing parenthesis or line break, which would end the
+// field or the metadata early and leave the whole line unreadable. '' when nothing is left.
+export function fieldValue(name) {
+  return typeof name === 'string' ? name.replace(/[,)\r\n]/g, '').trim() : ''
+}
+
+// A subagent type as one field value; 'subagent' when nothing is left.
 export function agentLabel(type) {
-  const label = typeof type === 'string' ? type.replace(/[,)\r\n]/g, '').trim() : ''
-  return label === '' ? 'subagent' : label
+  return fieldValue(type) || 'subagent'
+}
+
+// The name items carry for the worktree at `path`: its folder name as a field value, so the name a
+// line holds and the name git lists compare equal whatever the folder is called.
+export function worktreeName(path) {
+  return fieldValue(path.slice(path.lastIndexOf('/') + 1))
 }
 
 export function numbered(items) {
@@ -208,7 +219,7 @@ export async function locate(io, cwd) {
   const root = common.endsWith('/.git') ? common.slice(0, -'/.git'.length) : top
   const head = ((await io.read(headPath)) ?? '').trim()
   const ref = /^ref: refs\/heads\/(.+)$/.exec(head)
-  const worktree = top === root ? null : top.slice(top.lastIndexOf('/') + 1)
+  const worktree = top === root ? null : worktreeName(top) || null
   return { root, branch: ref ? ref[1] : null, inRepo: true, worktree }
 }
 
@@ -243,7 +254,7 @@ export async function liveWorktrees(io, root) {
     if (path === undefined || lines.some((line) => line === 'prunable' || line.startsWith('prunable '))) continue
     // The main checkout is not a worktree items can name; a removed worktree sharing its basename is not live.
     if (path.slice('worktree '.length) === root) continue
-    live.add(path.slice(path.lastIndexOf('/') + 1))
+    live.add(worktreeName(path))
   }
   return live
 }
@@ -396,7 +407,7 @@ export async function add(io, { root, branch, worktree = null, session = null, a
       return `TODO_DUPLICATE: ${text}\n${DATA_NOTE}`
     }
     const meta = [io.today()]
-    if (branch) meta.push(`branch: ${branch}`)
+    if (fieldValue(branch)) meta.push(`branch: ${fieldValue(branch)}`)
     if (scope.worktree) meta.push(`worktree: ${scope.worktree}`)
     const owner = SESSION_ID.test(session ?? '') ? session : null
     if (owner) meta.push(`session: ${owner}`)
