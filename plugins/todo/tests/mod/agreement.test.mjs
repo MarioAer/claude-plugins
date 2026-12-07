@@ -73,6 +73,32 @@ const CASES = [
   ['a worktree with a comma and a parenthesis in its name', join(repo, '.claude/worktrees/c,d)')],
   ['the main checkout', repo],
 ]
+// Identical open lines: a fresh note under either keeps both from being forgotten, for both readers.
+const TWINS = [
+  '# Todo', '',
+  `- [ ] own (${TODAY}, session: ${ME})`,
+  '- [ ] twin (2020-01-01)',
+  `  - ${TODAY}: the first has the note`,
+  '- [ ] twin (2020-01-01)',
+  '- [ ] pair (2020-01-02)',
+  '- [ ] pair (2020-01-02)',
+  `  - ${TODAY}: the second has the note`,
+  '- [ ] idle twin (2020-01-03)',
+  '- [ ] idle twin (2020-01-03)',
+  '',
+].join('\n')
+const plain = join(work, 'plain')
+mkdirSync(join(plain, '.todo'), { recursive: true })
+git(plain, 'init', '-q', '-b', 'main')
+git(plain, 'commit', '-q', '--allow-empty', '-m', 'init')
+writeFileSync(join(plain, '.todo/todo.md'), TWINS)
+
+test('the reminder and the store label identical open lines alike', async () => {
+  const want = await fromStore(plain)
+  assert.match(want, /yours \(1\): 1\. own Other sessions \(4\): 2\. twin 3\. twin 4\. pair 5\. pair Forgotten: 2\./)
+  assert.equal(reminder(plain), want)
+})
+
 for (const [name, cwd] of CASES) {
   test(`the reminder and the store label every item alike in ${name}`, async () => {
     const want = await fromStore(cwd)

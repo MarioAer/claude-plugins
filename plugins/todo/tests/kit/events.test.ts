@@ -505,6 +505,37 @@ test('a failing session read at turn.start does not break the turn and keeps the
   expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
 })
 
+test('a carry-over refused before a second /clear is not lost: both old ids are carried to the newest', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  h.locks.set(`${ROOT}/.todo/.lock`, Date.now())
+  await $.session.end(ended('clear'))
+  h.sessionId = NEW_ID
+  const started = $.turn.start(turn)   // the carry-over to 9f8e7d6c is refused under the held lock
+  await h.clock.settle()
+  await h.clock.advance(1_100)
+  await started
+  // An item stamped under the second id while the first carry-over still waits.
+  h.files.set(todoFile(), `${h.files.get(todoFile())}- [ ] between (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
+  h.locks.delete(`${ROOT}/.todo/.lock`)
+  await $.session.end(ended('clear', NEW_ID))
+  h.sessionId = '5e6f7a8b-0000-4000-8000-000000000000'
+  await $.turn.start(turn)
+  const file = h.files.get(todoFile())!
+  expect(file).toContain(`- [ ] mine (${TODAY}, branch: main, session: 5e6f7a8b)\n`)
+  expect(file).toContain(`- [ ] between (${TODAY}, branch: main, session: 5e6f7a8b)\n`)
+})
+
+test('an add starts no git worktree list of its own; a done starts one for the view', async ($, on) => {
+  const h = host(on)
+  const lists = () => h.ran.filter((argv) => argv.includes('worktree')).length
+  await $.tool.call(skillCall('todo:capture', 'first'))
+  const perAdd = lists()   // what the band's refresh after an add costs
+  h.ran.length = 0
+  await $.tool.call(skillCall('todo:capture', 'done first'))
+  expect(lists()).toBe(perAdd + 1)
+})
+
 test('prompt.autocomplete starts no git worktree list', async ($, on) => {
   const h = host(on)
   await $.command.run(typed('tagged #auth'))

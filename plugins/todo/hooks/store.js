@@ -54,12 +54,13 @@ export function openItems(content) {
   return content.split('\n').filter((line) => line.startsWith('- [ ] ')).map((line) => line.slice(6))
 }
 
-// The notes under each open item: the `  - YYYY-MM-DD: text` lines addNote writes, keyed by item.
+// The notes under each open item: the `  - YYYY-MM-DD: text` lines addNote writes, keyed by item. Two
+// identical open lines are one key, so they share the notes under either.
 export function itemNotes(content) {
   const notes = {}
   let current = null
   for (const line of content.split('\n')) {
-    if (line.startsWith('- [ ] ')) { current = line.slice(6); notes[current] = []; continue }
+    if (line.startsWith('- [ ] ')) { current = line.slice(6); notes[current] ??= []; continue }
     if (current === null || !line.startsWith('  - ')) { current = null; continue }
     const match = /^ {2}- (\d{4}-\d{2}-\d{2}): (.*)$/.exec(line)
     notes[current].push(match ? { date: match[1], text: match[2] } : { date: null, text: line.slice(4) })

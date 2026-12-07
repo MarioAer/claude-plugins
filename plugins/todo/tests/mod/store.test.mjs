@@ -322,6 +322,14 @@ test('itemNotes keys each open item to its dated sub-bullets; closed items and s
   })
 })
 
+test('itemNotes: two identical open lines share the notes under either', () => {
+  const content = `${H}- [ ] twin (2026-01-01)\n  - 2026-01-02: first\n- [ ] twin (2026-01-01)\n- [ ] pair (2026-01-01)\n- [ ] pair (2026-01-01)\n  - 2026-01-03: second\n`
+  assert.deepEqual(itemNotes(content), {
+    'twin (2026-01-01)': [{ date: '2026-01-02', text: 'first' }],
+    'pair (2026-01-01)': [{ date: '2026-01-03', text: 'second' }],
+  })
+})
+
 test('markUndone reopens a done line once; listWithOrder carries the notes', async () => {
   const dir = await scratch()
   await mkdir(join(dir, '.todo'))

@@ -22,12 +22,13 @@ let warned = false
 // Items added since the current turn started, for the line under its answer.
 let turnAdds = 0
 
-// The main session's short id as last read (null when unknown), and the id a /clear ended under until
-// the items are carried over to the new one. Subagents' items are stamped with the main session's id.
+// The main session's short id as last read (null when unknown), and the ids a /clear ended under whose
+// items are not yet carried over to the new one, oldest first. Subagents' items are stamped with the
+// main session's id.
 let mainSession = null
-let clearedFrom = null
+let cleared = []
 
-export function resetCapture() { capture = null; warned = false; turnAdds = 0; mainSession = null; clearedFrom = null }
+export function resetCapture() { capture = null; warned = false; turnAdds = 0; mainSession = null; cleared = [] }
 
 // What the band and the pane draw from. Written only from events, never while drawing.
 const BAND_MS = 10000
@@ -518,21 +519,27 @@ async function readId($) {
 
 // Reads the main session's short id into mainSession (null when the read fails or the id is not hex).
 // After a /clear the first read under the new id carries the open items over to it, in one locked
-// write; a refusal (a lock held too long, a symlinked list) leaves them as they were and the next read retries.
+// write per old id; a refusal (a lock held too long, a symlinked list) leaves them as they were and the
+// next read retries. An id the session still answers stays waiting until it changes.
 async function refreshSession($) {
   mainSession = await readId($)
-  if (clearedFrom === null || mainSession === null || clearedFrom === mainSession) return mainSession
-  const from = clearedFrom
-  clearedFrom = null
+  const to = mainSession
+  const due = to === null ? [] : cleared.filter((id) => id !== to)
+  if (due.length === 0) return to
+  cleared = cleared.filter((id) => id === to)
   try {
     const io = modsIo($)
     const located = await store.locate(io, await $.session.cwd())
-    if (!store.rootRefused(located)) await store.restamp(io, located.root, from, mainSession)
+    if (store.rootRefused(located)) return to
+    while (due.length > 0) {
+      await store.restamp(io, located.root, due[0], to)
+      due.shift()
+    }
   } catch (error) {
-    clearedFrom ??= from
+    cleared = [...new Set([...due, ...cleared])]
     if (!(error instanceof store.Refused)) throw error
   }
-  return mainSession
+  return to
 }
 
 // refreshSession for the hooks that only keep the id current: a failing refresh (the session's cwd, git)
@@ -559,25 +566,25 @@ async function agentFor($, e) {
 }
 
 // Adds text, or closes the item a `done <text>` names, under the session's root; every refusal
-// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout; viewer is
-// the viewing session as the store reads it (null where nothing was read). e is the event that caused
-// the add, undefined where there is none.
+// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout. e is the
+// event that caused the add, undefined where there is none.
 async function performAdd($, cwd, text, byClaude, e) {
   const io = modsIo($)
   const located = await store.locate(io, cwd)
   const { root, branch, worktree: here } = located
-  if (store.rootRefused(located)) return { root, here, viewer: null, marker: INSIDE }
+  if (store.rootRefused(located)) return { root, here, marker: INSIDE }
   const me = await sessionFor($, e)
-  const viewer = await store.viewerOf(io, root, { me, here })
   try {
     if (store.modeOf(text) === 'done') {
-      return { root, here, viewer, marker: await store.closeByText(io, { root, viewer, text: store.doneText(text), byClaude }) }
+      // Only a done needs the view (which worktrees are live): an add starts no git worktree list.
+      const viewer = await store.viewerOf(io, root, { me, here })
+      return { root, here, marker: await store.closeByText(io, { root, viewer, text: store.doneText(text), byClaude }) }
     }
     const marker = await store.add(io, { root, branch, worktree: here, session: me, agent: await agentFor($, e), text, byClaude })
     if (marker.startsWith('TODO_ADDED: ')) turnAdds++
-    return { root, here, viewer, marker }
+    return { root, here, marker }
   } catch (error) {
-    if (error instanceof store.Refused) return { root, here, viewer, marker: `TODO_FAILED: ${error.message}` }
+    if (error instanceof store.Refused) return { root, here, marker: `TODO_FAILED: ${error.message}` }
     throw error
   }
 }
@@ -737,13 +744,16 @@ async function submitPrompt($, e, next) {
 
 // A /clear ends the conversation under its old id and continues the process under a new one: the id
 // the event names (else the last one read) is kept until the next read of the session id (turn.start, or
-// any add or list) carries the items over to the new one. No session.load hook: Claude Code 2.1.332 has no such event and
+// any add or list) carries the items over to the new one. Every id still waiting is kept, so a carry-over
+// that was refused is not lost to the next /clear. No session.load hook: Claude Code 2.1.332 has no such event and
 // refuses a module that registers it.
 async function endSession($, e, next) {
-  // Any other end (a /resume around the clear) drops a carry-over still waiting. A second clear before
-  // any read keeps the id the items were stamped with, which is the first clear's.
-  if (e.reason !== 'clear') clearedFrom = null
-  else clearedFrom ??= store.shortId(e.sessionId) ?? mainSession
+  // Any other end (a /resume around the clear) drops the carry-overs still waiting.
+  if (e.reason !== 'clear') cleared = []
+  else {
+    const id = store.shortId(e.sessionId) ?? mainSession
+    if (id !== null && !cleared.includes(id)) cleared.push(id)
+  }
   return next(e)
 }
 

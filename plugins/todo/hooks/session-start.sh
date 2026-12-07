@@ -86,8 +86,10 @@ reminder() {
 
   # Per open item: its text, session id, agent field, worktree ("=name"; empty for none) and activity
   # (the item date or the newest dated note under it). A note line belongs to the item above it.
-  local -a texts=() sessions=() agents=() wts=() acts=()
-  local count=0 cur=-1 date
+  # Two identical open lines are one item to every reader (the mod keys items by their line): the notes
+  # under either count for both, so the later one points at the first (same) and takes its activity.
+  local -a texts=() sessions=() agents=() wts=() acts=() fulls=() same=()
+  local count=0 cur=-1 date j seen=$'\n'
   local note='^  - ([0-9]{4}-[0-9]{2}-[0-9]{2}): '
   while IFS= read -r line; do
     case "$line" in
@@ -105,6 +107,14 @@ reminder() {
       ;;
     esac
     line=${line#- \[ \] }
+    same[count]=-1
+    if [[ "$seen" == *$'\n'"$line"$'\n'* ]]; then
+      for ((j = 0; j < count; j++)); do
+        [ "${fulls[j]}" = "$line" ] && same[count]=$j && break
+      done
+    fi
+    seen+="$line"$'\n'
+    fulls[count]=$line
     if [[ "$line" =~ $META ]]; then
       text=${BASH_REMATCH[1]} date=${BASH_REMATCH[2]}
       sessions[count]=${BASH_REMATCH[5]#, session: }
@@ -118,13 +128,17 @@ reminder() {
     texts[count]=$text
     if valid_date "$date"; then acts[count]=$date; else acts[count]=; fi
     cur=$count
+    [ "${same[count]}" -ge 0 ] && cur=${same[count]}
     count=$((count + 1))
   done <"$file"
   [ "$count" -gt 0 ] || return 0
+  local i
+  for ((i = 0; i < count; i++)); do
+    [ "${same[i]}" -ge 0 ] && acts[i]=${acts[${same[i]}]}
+  done
 
   # Labels: m mine, a my subagent's, f forgotten (worktree removed, or idle), o other session.
   local -a labels=()
-  local i
   for ((i = 0; i < count; i++)); do
     if [ -n "$me" ] && [ "${sessions[i]}" = "$me" ]; then
       if [ -n "${agents[i]}" ]; then labels[i]=a; else labels[i]=m; fi

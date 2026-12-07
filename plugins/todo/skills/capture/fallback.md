@@ -10,7 +10,7 @@ Run each shell command exactly as written here, one per Bash call, with no other
 2. Run `git rev-parse --path-format=absolute --git-common-dir`. If the output ends in `/.git`, the root is that path without `/.git` (the main checkout, shared by every worktree); otherwise the root is the path from step 1. If the path from step 1 differs from the root, this session is in the worktree named by the last component of that path; otherwise there is no worktree. Wherever a worktree or branch name is written or compared, first drop every `,` and `)` from it.
 3. The todo file is `<root>/.todo/todo.md`; the ignore file is `<root>/.todo/.gitignore`.
 4. This session's id, `me`, is the 8 characters in the context line `Todo session: <id>.`; without that line nothing is yours.
-5. List, Done and review use the view: every open item of the file, in ownership order. Add does not need it. To judge worktrees, run `git worktree list --porcelain` once; the linked worktrees git lists are the folder names of its `worktree <path>` lines other than the first (the main checkout) and without a `prunable` line. If it fails or there is no git, skip the worktree row below. Give each open item the first label that matches:
+5. List, Done and review use the view: every open item of the file, in ownership order. Add does not need it. To judge worktrees, run `git worktree list --porcelain` once; the linked worktrees git lists are the folder names of its `worktree <path>` lines other than the first (the main checkout) and without a `prunable` line. If it fails, is not permitted or there is no git, skip the worktree row below. Give each open item the first label that matches:
 
    | # | Condition | Label |
    |---|---|---|
