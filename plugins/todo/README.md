@@ -50,13 +50,13 @@ Every view shows every open item, grouped by its relation to the session looking
 |---|---|
 | Mine | captured by this session |
 | My subagents | captured by a subagent of this session |
-| Other sessions | any other session's, and items with no `session:` field. Items of this worktree come first |
+| Other sessions | any other session's, and items with no `session:` field. Items of this worktree come first (in the main checkout: the items without a worktree) |
 | Forgotten | the item's worktree is no longer listed by `git worktree list`, or nothing happened to it for more than 14 days |
 
 - Age counts from the item's date or its newest dated note, so a note keeps an item alive. A session's own items are never forgotten. Whether another session is still running is not known; age stands in for it.
-- `/todo list` prints one heading per non-empty group with continuous numbers. Items outside Mine carry their origin in parentheses: the worktree, else the session id, else `unknown session`; for subagents the agent type; for forgotten items the reason. A list with only your own items has no headings.
+- `/todo list` prints one heading per non-empty group with continuous numbers. Items outside Mine carry their origin in parentheses: the worktree, else the session id, else `unknown session`; for subagents the agent type; for forgotten items the reason. Headings are dropped only when every item is one you captured yourself; a subagent item brings them back.
 - Adding the same text from another session is a duplicate: the first owner stays. If the existing item belongs to another worktree, it becomes repo-wide.
-- Closing works on any open item. When Claude closes an item of another session, the note reads `done by claude, session <id>`, and Claude is told only to do so when you ask or when it did that work. Claude never writes the todo files through Bash; a `Todo failed` result is reported as it is.
+- Closing works on any open item. When Claude closes an item of another session, the note reads `done by claude, session <id>`, and Claude is told only to do so when you ask, or when this session did or verified exactly that work. Claude never writes the todo files through Bash; a `Todo failed` result is reported as it is.
 - Removing a worktree closes nothing: its items show as forgotten. Items closed by an earlier version stay closed.
 - `/clear` keeps your items: the mod notices that the session ended with reason `clear` and, at the next prompt, add or list, moves the session's open items to the new id (a refused write is retried). Nothing is rewritten at the clear itself, so the reminder shown right after it lists those items under other sessions. A branch or a resume leaves the items alone.
 - Where a session id cannot be read, items are written without owner fields and nothing is Mine.
@@ -76,7 +76,7 @@ Outside git the list is in the session directory. In a repository without a main
 
 A `SessionStart` hook (`hooks/session-start.sh`) adds two things to Claude's context:
 
-- On every start, a short rule: record out-of-scope findings with the skill instead of only mentioning them; park questions as `#question` items and close them with `done <item text>` once answered or moot; close your own items when their work is done, other sessions' or forgotten ones only when asked; never write the todo files through Bash. It also names the session: `Todo session: 1a2b3c4d.`
+- On every start, a short rule: record out-of-scope findings with the skill instead of only mentioning them; park questions as `#question` items and close them with `done <item text>` once answered or moot; close your own items when their work is done, other sessions' or forgotten ones only when asked, or when this session did or verified exactly that work; never write the todo files through Bash. It also names the session: `Todo session: 1a2b3c4d.`
 - After `/compact`, `/clear` and on resume, the open items in ownership order, at most eight texts: `Open todo items: yours (2): 1. … 2. … Other sessions (3): 3. … Forgotten: 4.` Yours are mine and my subagents'; a group the cap leaves without texts, and the forgotten items, are only counted. The hook only reads.
 
 ## Mod

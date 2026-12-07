@@ -519,10 +519,16 @@ async function refreshSession($) {
     const located = await store.locate(io, await $.session.cwd())
     if (!store.rootRefused(located)) await store.restamp(io, located.root, from, mainSession)
   } catch (error) {
-    if (!(error instanceof store.Refused)) throw error
     clearedFrom ??= from
+    if (!(error instanceof store.Refused)) throw error
   }
   return mainSession
+}
+
+// refreshSession for the hooks that only keep the id current: a failing refresh (the session's cwd, git)
+// never breaks them, and the carry-over stays armed for the next read.
+async function tryRefresh($) {
+  try { await refreshSession($) } catch { /* the next read retries */ }
 }
 
 // The session an event's items belong to: the main session's. Inside a subagent the id kept from the
@@ -570,6 +576,8 @@ async function listText($, cwd, tag = null) {
   const located = await store.locate(io, cwd)
   const { root, worktree: here } = located
   if (store.rootRefused(located)) return { root, here, text: replyFor(INSIDE) }
+  // The one read that writes: the first list or review after a /clear carries the items over to the
+  // new id (sessionFor -> refreshSession -> store.restamp), the write the clear deferred. Keep it.
   const viewer = await store.viewerOf(io, root, { me: await sessionFor($), here })
   try {
     const entries = await store.list(io, root, { tag, viewer })
@@ -630,8 +638,7 @@ async function autocomplete($, e, next) {
   const located = await store.locate(io, await $.session.cwd())
   if (store.rootRefused(located)) return next(e)
   try {
-    const viewer = await store.viewerOf(io, located.root, { me: mainSession, here: located.worktree })
-    const { order } = await store.listWithOrder(io, located.root, viewer)
+    const order = await store.tagOrderOf(io, located.root)
     const suggestions = tagSuggestions(e.text, e.token, order)
     return suggestions.length > 0 ? { suggestions } : next(e)
   } catch (error) {
@@ -642,7 +649,7 @@ async function autocomplete($, e, next) {
 
 async function turnStart($, e, next) {
   turnAdds = 0
-  await refreshSession($)
+  await tryRefresh($)
   return next(e)
 }
 
@@ -675,7 +682,7 @@ async function turnComplete($, e, next) {
 // Registers the immediate /todo. A refusal (an older engine, or a name taken by another plugin)
 // leaves /todo:capture, which waits for the turn to end; one toast says so.
 async function startSession($, e, next) {
-  await refreshSession($)
+  await tryRefresh($)
   try {
     await $.command.register({ name: COMMAND, description: 'Add to the todo list, also while Claude is working', argumentHint: ARGUMENT_HINT, immediate: true })
   } catch {
@@ -716,11 +723,14 @@ async function submitPrompt($, e, next) {
 }
 
 // A /clear ends the conversation under its old id and continues the process under a new one: the id
-// it ended under is kept until the next read of the session id (turn.start, or any add or list) carries
-// the items over to the new one. No session.load hook: Claude Code 2.1.332 has no such event and
+// the event names (else the last one read) is kept until the next read of the session id (turn.start, or
+// any add or list) carries the items over to the new one. No session.load hook: Claude Code 2.1.332 has no such event and
 // refuses a module that registers it.
 async function endSession($, e, next) {
-  if (e.reason === 'clear') clearedFrom = mainSession ?? store.shortId(e.sessionId)
+  // Any other end (a /resume around the clear) drops a carry-over still waiting. A second clear before
+  // any read keeps the id the items were stamped with, which is the first clear's.
+  if (e.reason !== 'clear') clearedFrom = null
+  else clearedFrom ??= store.shortId(e.sessionId) ?? mainSession
   return next(e)
 }
 

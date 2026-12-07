@@ -61,5 +61,5 @@ While working on a task, you may add an item when you find concrete, actionable 
 
 - Keep the list flat: no sections, categories, personas or priorities.
 - Do not ask for approval or clarification before adding an item.
-- Close your own items when done; another session's or a forgotten item only when the user asks or you did exactly that work.
+- Close your own items when done; another session's or a forgotten item only when the user asks or you did or verified exactly that work.
 - Never write the todo files through Bash; report `Todo failed` as it is.

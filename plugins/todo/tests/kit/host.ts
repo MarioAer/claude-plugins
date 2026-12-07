@@ -42,6 +42,8 @@ export type Host = {
   reachedCore: string[]
   locks: Map<string, number>   // held lock directories → when taken; a test sets one to hold a lock
   sessionId: string    // what session.id answers; a test changes it mid-run, as a /clear does
+  cwdFails: boolean    // a test sets it to make session.cwd reject
+  ran: string[][]      // every process.run argv, in order
   agents: { id: string, type: string }[]   // what agent.list answers
   clock: MockClock
 }
@@ -67,7 +69,7 @@ export function host(on: On, options: HostOptions = {}): Host {
   const surfaces: string[] = [...(options.surfaces ?? ['terminal'])]
   const files = new Map<string, string>(Object.entries(options.files ?? {}))
   const locks = new Map<string, number>()   // lock path → when mkdir took it, as store.js reads it: Date.now()
-  const h: Host = { files, links, surfaces, toasts: [], opened: [], closed: [], registered: [], reachedCore: [], locks, sessionId: options.sessionId ?? SESSION, agents: [...(options.agents ?? [])], clock: mock.clock(on) }
+  const h: Host = { files, links, surfaces, toasts: [], opened: [], closed: [], registered: [], reachedCore: [], locks, sessionId: options.sessionId ?? SESSION, cwdFails: false, ran: [], agents: [...(options.agents ?? [])], clock: mock.clock(on) }
 
   const main = git ? git.main ?? git.top : ROOT
   // The HEAD file `git rev-parse --git-path HEAD` names: the main checkout's, or a linked worktree's.
@@ -76,7 +78,7 @@ export function host(on: On, options: HostOptions = {}): Host {
 
   const ran = (exitCode: number, stdout = '', stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
 
-  on('session.cwd', () => ({ value: cwd }))
+  on('session.cwd', ($, e, next) => (h.cwdFails ? next(e) : { value: cwd }))
   on('session.surfaces', () => ({ value: surfaces }))
   on('session.id', () => ({ value: h.sessionId }))
   on('agent.list', () => ({ value: h.agents }))
@@ -104,6 +106,7 @@ export function host(on: On, options: HostOptions = {}): Host {
 
   on('process.run', ($, e, next) => {
     const argv = e.argv
+    h.ran.push(argv)
     if (argv[0] === 'git' && argv.includes('rev-parse')) {
       if (git === null) return ran(128, '', 'fatal: not a git repository')
       return ran(0, `${git.top}\n${main}/.git\n${gitHead()}\n`)

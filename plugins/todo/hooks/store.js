@@ -519,6 +519,12 @@ export async function setTags(io, root, item, tags) {
   return written ? updated : null
 }
 
+// The colour order alone, from one read; it does not depend on who is viewing, so no worktree list is run.
+export async function tagOrderOf(io, root) {
+  await checkLinks(io, `${root}/.todo`)
+  return tagOrder((await io.read(`${root}/.todo/todo.md`)) ?? '')
+}
+
 // The view, the colour order and each item's notes from one read, for the pane.
 export async function listWithOrder(io, root, viewer) {
   await checkLinks(io, `${root}/.todo`)

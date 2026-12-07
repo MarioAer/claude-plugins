@@ -423,3 +423,69 @@ test("the turn line counts every session's open items", async ($, on) => {
   await $.command.run(slash('mine'))
   expect((await $.turn.complete(done)).text).toBe('Todo: +1 this turn · 2 open')
 })
+
+// Final review: a resume around a clear, a failing refresh, and autocomplete reading no worktree list.
+test('a /resume ending after a /clear drops the pending carry-over', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  const before = h.files.get(todoFile())
+  await $.session.end(ended('clear'))
+  await $.session.end(ended('resume', NEW_ID))
+  h.sessionId = NEW_ID
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toBe(before)
+})
+
+test('two /clear with no turn between still carry the items from the id they were stamped with', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  await $.session.end(ended('clear'))
+  await $.session.end(ended('clear', NEW_ID))
+  h.sessionId = '5e6f7a8b-0000-4000-8000-000000000000'
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 5e6f7a8b)\n`)
+})
+
+test('a /clear ending with no id read yet carries from the id the event names', async ($, on) => {
+  const h = host(on)
+  await $.session.end(ended('clear', NEW_ID))   // nothing read yet: mainSession is unknown
+  h.files.set(todoFile(), `# Todo\n\n- [ ] kept (${TODAY}, session: 9f8e7d6c)\n`)
+  h.sessionId = '5e6f7a8b-0000-4000-8000-000000000000'
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] kept (${TODAY}, session: 5e6f7a8b)\n`)
+})
+
+test('a failing session read at session.start still registers /todo and keeps the carry-over armed', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  await $.session.end(ended('clear'))
+  h.sessionId = NEW_ID
+  h.cwdFails = true
+  const out = await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  expect(out.cwd).toBe(ROOT)
+  expect(h.registered.map((r) => r.name)).toEqual(['todo'])
+  h.cwdFails = false
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
+})
+
+test('a failing session read at turn.start does not break the turn and keeps the carry-over armed', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  await $.session.end(ended('clear'))
+  h.sessionId = NEW_ID
+  h.cwdFails = true
+  expect((await $.turn.start(turn)).turnId).toBe('t1')
+  h.cwdFails = false
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
+})
+
+test('prompt.autocomplete starts no git worktree list', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('tagged #auth'))
+  h.ran.length = 0
+  const out = await $.prompt.autocomplete({ text: '/todo y #a', cursor: 10, token: '#a', start: 8 })
+  expect(out).toEqual({ suggestions: [{ text: '#auth', label: '#auth' }] })
+  expect(h.ran.filter((argv) => argv.includes('worktree'))).toEqual([])
+})

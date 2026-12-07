@@ -149,6 +149,15 @@ each('band says only the open count when none is mine', async (surface, $, on) =
   await ui.unmount()
 })
 
+each('band says only the open count when every item is another session\'s and recent', async (surface, $, on) => {
+  const others = `# Todo\n\n- [ ] theirs one (${TODAY}, session: 9f8e7d6c)\n- [ ] theirs two (${TODAY}, session: aaaaaaaa)\n`
+  host(on, { surfaces: [surface], files: { [todoFile()]: others } })
+  await $.command.run(typed('list'))
+  const ui = await $.ui.mount({ ...BAND, surface })
+  expect((await ui.find(counts))?.text).toBe('Todo: 2 open')
+  await ui.unmount()
+})
+
 each('review opens the pane with a cursor row, a detail card and hotkey buttons; the band gains a review button', async (surface, $, on) => {
   const h = host(on, { surfaces: [surface], files: { [todoFile()]: TWO } })
   expect((await $.command.run(typed('review'))).text).toBe('Todo review opened.')
@@ -616,6 +625,15 @@ each('items without a session field draw under Other sessions, next to owned one
   expect((await texts(ui)).filter((text) => /^[▶▷ ] \d/.test(text))).toEqual(['▶ 1. mine', '  2. legacy', '  3. theirs'])
   await ui.press({ key: 'down' })
   expect(await texts(ui)).toContain('unknown session')
+  await ui.unmount()
+})
+
+each('after done the refreshed pane still groups by ownership, the viewer rebuilt from the view\'s own session', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, MIXED)
+  expect(await headingsOf(ui)).toEqual(['Mine', 'My subagents', 'Other sessions'])
+  await ui.press({ key: 'done' })   // the cursor is on "mine one", the only Mine item
+  expect(await headingsOf(ui)).toEqual(['My subagents', 'Other sessions'])   // the ten-row window ends before Forgotten
+  expect(await cursor(ui)).toBe('1. sub one')
   await ui.unmount()
 })
 

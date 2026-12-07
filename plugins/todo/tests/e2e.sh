@@ -37,9 +37,11 @@ has_line() { grep -Fxq -- "$2" "$1" 2>/dev/null; }
 # An item line whose metadata may carry a session field (', session: ' and 8 hex characters) after the
 # worktree: item_line <file> <mark: ' ' open, x closed> <text> <metadata before the session> [<metadata after it>]
 item_line() {
-  local text
+  local text before after
   text=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"$3")
-  grep -Eq -- "^- \[$2\] $text \($4(, session: [0-9a-f]{8})?$5\)\$" "$1" 2>/dev/null
+  before=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"$4")
+  after=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"${5-}")
+  grep -Eq -- "^- \[$2\] $text \($before(, session: [0-9a-f]{8})?$after\)\$" "$1" 2>/dev/null
 }
 has_item() { item_line "$1" ' ' "$2" "$3" "${4-}"; }
 has_closed() { item_line "$1" x "$2" "$3" "${4-}"; }
