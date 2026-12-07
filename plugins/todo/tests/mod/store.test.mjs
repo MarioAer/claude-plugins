@@ -40,6 +40,7 @@ import { execFileSync } from 'node:child_process'
 import { locate, rootRefused, checkLinks, list, Refused } from '../../hooks/store.js'
 import { nodeIo } from './node-io.mjs'
 
+const VIEWER = { me: null, here: null, live: null, today: '2026-01-01' }
 async function scratch() { return realpath(await mkdtemp(join(tmpdir(), 'todo-mod-'))) }
 function gitInit(dir) { execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']) }
 
@@ -77,9 +78,10 @@ test('checkLinks refuses a symlinked folder or file with the Python wording', as
 test('list: items, empty file, missing file', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo'))
   await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] alpha (2026-01-01)\n- [x] gone (2026-01-01)\n')
-  assert.deepEqual(await list(nodeIo(), dir), ['alpha (2026-01-01)'])
+  const items = async (d) => (await list(nodeIo(), d, { viewer: VIEWER })).map((e) => e.item)
+  assert.deepEqual(await items(dir), ['alpha (2026-01-01)'])
   const empty = await scratch()
-  assert.deepEqual(await list(nodeIo(), empty), [])
+  assert.deepEqual(await items(empty), [])
 })
 
 import { readFile, utimes, rmdir, access } from 'node:fs/promises'
@@ -273,7 +275,7 @@ test('setTags returns null and writes nothing for a vanished line or a line with
 
 test('a malformed empty tags field still lists and is rewritten cleanly', async () => {
   const dir = await taggedDir()
-  assert.ok((await list(io(), dir)).includes('odd (2026-01-03, tags: )'))
+  assert.ok((await list(io(), dir, { viewer: VIEWER })).some((e) => e.item === 'odd (2026-01-03, tags: )'))
   assert.deepEqual(itemTags('odd (2026-01-03, tags: )'), [])
   assert.equal(await setTags(io(), dir, 'odd (2026-01-03, tags: )', ['fixed']), 'odd (2026-01-03, tags: fixed)')
 })
@@ -310,7 +312,7 @@ test('markUndone reopens a done line once; listWithOrder carries the notes', asy
   assert.equal(await markUndone(io(), dir, 'a (2026-01-01)'), true)
   assert.equal(await read(dir), `${H}- [ ] a (2026-01-01)\n  - 2026-01-02: n\n`)
   assert.equal(await markUndone(io(), dir, 'a (2026-01-01)'), false)
-  const loaded = await listWithOrder(io(), dir)
+  const loaded = await listWithOrder(io(), dir, VIEWER)
   assert.deepEqual(loaded.notes, { 'a (2026-01-01)': [{ date: '2026-01-02', text: 'n' }] })
 })
 
@@ -367,29 +369,15 @@ test('promoting a duplicate keeps $ patterns in the item text literally', async 
 })
 
 // Worktree cleanup and views.
-import { liveWorktrees, closeRemoved, viewItems } from '../../hooks/store.js'
+import { liveWorktrees } from '../../hooks/store.js'
 
-test('closeRemoved closes items of a removed worktree with a note', async () => {
-  const dir = await scratch(); await mkdir(join(dir, '.todo'))
-  await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] gone (2026-01-01, branch: a, worktree: a)\n  - 2026-01-01: old note\n- [ ] kept (2026-01-01, branch: b, worktree: b)\n- [ ] repo (2026-01-01)\n')
-  assert.equal(await closeRemoved(io(), dir, new Set(['b'])), 1)
-  assert.equal(await read(dir), '# Todo\n\n- [x] gone (2026-01-01, branch: a, worktree: a)\n  - 2026-01-01: old note\n  - 2026-01-01: worktree removed\n- [ ] kept (2026-01-01, branch: b, worktree: b)\n- [ ] repo (2026-01-01)\n')
-})
-
-test('list closes items of a worktree git no longer lists', async () => {
-  const dir = await scratch(); repoWithWorktree(dir, 'live'); await mkdir(join(dir, '.todo'))
-  await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] gone (2026-01-01, worktree: dead)\n- [ ] here (2026-01-01, worktree: live)\n')
-  assert.deepEqual(await list(io(), dir), ['here (2026-01-01, worktree: live)'])
-  assert.match(await read(dir), /- \[x\] gone \(2026-01-01, worktree: dead\)\n {2}- 2026-01-01: worktree removed\n/)
-})
-
-test('a failing git closes nothing', async () => {
+test('a failing git lists the item and writes nothing', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo'))
   const content = '# Todo\n\n- [ ] gone (2026-01-01, worktree: dead)\n'
   await writeFile(join(dir, '.todo/todo.md'), content)
   const failing = { ...io(), run: async (argv, init) => (argv.includes('worktree') ? { exitCode: 128, stdout: '', stderr: 'fatal' } : io().run(argv, init)) }
   assert.equal(await liveWorktrees(failing, dir), null)
-  assert.deepEqual(await list(failing, dir), ['gone (2026-01-01, worktree: dead)'])
+  assert.deepEqual((await list(failing, dir, { viewer: VIEWER })).map((e) => e.item), ['gone (2026-01-01, worktree: dead)'])
   assert.equal(await read(dir), content)
 })
 
@@ -402,24 +390,6 @@ test('a prunable worktree counts as removed', async () => {
   const dir = await scratch(); const wt = repoWithWorktree(dir, 'pruned')
   execFileSync('rm', ['-rf', wt])
   assert.equal((await liveWorktrees(nodeIo(), dir)).has('pruned'), false)
-})
-
-test('viewItems orders own worktree first and hides others', () => {
-  const items = ['r1 (2026-01-01)', 'a1 (2026-01-01, worktree: a)', 'b1 (2026-01-01, worktree: b)', 'a2 (2026-01-01, worktree: a)']
-  assert.deepEqual(viewItems(items, 'a'), ['a1 (2026-01-01, worktree: a)', 'a2 (2026-01-01, worktree: a)', 'r1 (2026-01-01)'])
-})
-
-test('viewItems in the main checkout groups repo-wide first', () => {
-  const items = ['b1 (2026-01-01, worktree: b)', 'r1 (2026-01-01)', 'a1 (2026-01-01, worktree: a)', 'b2 (2026-01-01, worktree: b)']
-  assert.deepEqual(viewItems(items, null), ['r1 (2026-01-01)', 'b1 (2026-01-01, worktree: b)', 'b2 (2026-01-01, worktree: b)', 'a1 (2026-01-01, worktree: a)'])
-})
-
-test('list filters by tag within the view, and listWithOrder applies the view', async () => {
-  const dir = await scratch(); await mkdir(join(dir, '.todo'))
-  await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] r (2026-01-01, tags: t)\n- [ ] a (2026-01-01, worktree: a, tags: t)\n- [ ] b (2026-01-01, worktree: b, tags: t)\n')
-  const offline = { ...io(), run: async () => ({ exitCode: 128, stdout: '', stderr: '' }) }
-  assert.deepEqual(await list(offline, dir, { tag: 't', here: 'a' }), ['a (2026-01-01, worktree: a, tags: t)', 'r (2026-01-01, tags: t)'])
-  assert.deepEqual((await listWithOrder(offline, dir, 'b')).items, ['b (2026-01-01, worktree: b, tags: t)', 'r (2026-01-01, tags: t)'])
 })
 
 // done mode.
@@ -465,16 +435,6 @@ test('closeByText on a missing file fails without creating it', async () => {
   await assert.rejects(access(join(dir, '.todo/todo.md')))
 })
 
-// Final review fixes.
-test('a refused close still lists, leaving out items of removed worktrees', async () => {
-  const dir = await scratch(); repoWithWorktree(dir, 'live'); await mkdir(join(dir, '.todo/.lock'), { recursive: true })
-  const content = '# Todo\n\n- [ ] gone (2026-01-01, worktree: dead)\n- [ ] here (2026-01-01, worktree: live)\n'
-  await writeFile(join(dir, '.todo/todo.md'), content)
-  assert.deepEqual(await list(io(), dir), ['here (2026-01-01, worktree: live)'])
-  assert.equal(await read(dir), content)
-  await rmdir(join(dir, '.todo/.lock'))
-})
-
 test('a removed worktree named like the main checkout is closed', async () => {
   const base = await scratch(); const dir = join(base, 'proj'); await mkdir(dir)
   gitInit(dir); execFileSync('git', ['-C', dir, ...G, 'commit', '-q', '--allow-empty', '-m', 'init'])
@@ -507,6 +467,8 @@ test('shortId and agentLabel', () => {
   assert.equal(agentLabel('a, b)'), 'a b')
   assert.equal(agentLabel(''), 'subagent')
   assert.equal(agentLabel(7), 'subagent')
+  assert.equal(agentLabel('Ex\r\nplore'), 'Explore')
+  assert.equal(agentLabel('\n'), 'subagent')
 })
 
 test('add stamps session and agent; setTags and promotion keep them', async () => {
@@ -527,4 +489,135 @@ test('add stamps session and agent; setTags and promotion keep them', async () =
   assert.ok(lines.includes('- [ ] three (2026-01-01, branch: main, session: 1a2b3c4d)'))
   assert.ok(lines.includes('- [ ] four (2026-01-01, branch: main, by: claude)'))
   assert.ok(lines.includes('- [ ] five (2026-01-01, branch: main, session: 1a2b3c4d, agent: Explore, by: claude, tags: question)'))
+})
+
+// Ownership label and the shared view.
+import { ownerOf, originOf, lastActivity, viewItems, formatList, viewerOf, STALE_DAYS, SESSION_ID } from '../../hooks/store.js'
+
+const viewer = { me: 'aaaaaaaa', here: 'w', live: new Set(['w', 'v', 'w2']), today: '2026-12-07' }
+const own = (line, notes = []) => ownerOf(line, notes, viewer)
+
+test('STALE_DAYS is 14 and SESSION_ID is the one 8-hex rule', () => {
+  assert.equal(STALE_DAYS, 14)
+  assert.ok(SESSION_ID.test('1a2b3c4d'))
+  assert.ok(!SESSION_ID.test('1A2B3C4D') && !SESSION_ID.test('1a2b3c4d5'))
+})
+
+test('ownerOf follows the label table row by row', () => {
+  assert.deepEqual(own('a (2026-01-01, session: aaaaaaaa)'), { label: 'mine', reason: null })
+  assert.equal(own('a (2026-12-01, session: aaaaaaaa, agent: Explore, by: claude)').label, 'agent')
+  assert.deepEqual(own('a (2026-12-06, worktree: gone, session: bbbbbbbb)'), { label: 'forgotten', reason: 'worktree removed' })
+  assert.deepEqual(own('a (2026-11-22, session: bbbbbbbb)'), { label: 'forgotten', reason: 'idle 15 days' })
+  assert.equal(own('a (2026-11-23, session: bbbbbbbb)').label, 'other')
+  assert.equal(own('a (2026-10-01)', [{ date: '2026-12-05', text: 'n' }]).label, 'other')
+  assert.equal(ownerOf('a (2026-12-06, worktree: gone)', [], { ...viewer, live: null }).label, 'other')
+  assert.equal(own('a (2026-13-40)').label, 'other')
+  assert.equal(own('a (2027-01-01)').label, 'other')
+  assert.equal(own('no metadata at all').label, 'other')
+  assert.equal(own('a (2026-01-01, session: bbbbbbbb, branch: main)').label, 'other')
+  assert.equal(ownerOf('a (2026-12-07, session: aaaaaaaa)', [], { ...viewer, me: null }).label, 'other')
+})
+
+test('a worktree that is live keeps the item with its owner, and my removed-worktree item stays mine', () => {
+  assert.equal(own('a (2026-12-06, worktree: w, session: bbbbbbbb)').label, 'other')
+  assert.equal(own('a (2026-12-06, worktree: gone, session: aaaaaaaa)').label, 'mine')
+})
+
+test('lastActivity is the later of the date and the newest dated note', () => {
+  assert.equal(lastActivity('a (2026-01-01)', []), '2026-01-01')
+  assert.equal(lastActivity('a (2026-01-01)', [{ date: '2026-02-01', text: 'x' }, { date: null, text: 'y' }, { date: '2026-01-15', text: 'z' }]), '2026-02-01')
+  assert.equal(lastActivity('a (2026-03-01)', [{ date: '2026-02-01', text: 'x' }]), '2026-03-01')
+  assert.equal(lastActivity('a (2026-13-40)', []), null)
+  assert.equal(lastActivity('no metadata', []), null)
+})
+
+test('originOf names the worktree, the session or the reason', () => {
+  assert.equal(originOf('a (2026-12-07, session: aaaaaaaa)', own('a (2026-12-07, session: aaaaaaaa)')), null)
+  const sub = 'a (2026-12-07, session: aaaaaaaa, agent: Explore)'
+  assert.equal(originOf(sub, own(sub)), 'Explore')
+  const wt = 'a (2026-12-07, worktree: w2, session: bbbbbbbb)'
+  assert.equal(originOf(wt, own(wt)), 'worktree w2')
+  const ses = 'a (2026-12-07, session: bbbbbbbb)'
+  assert.equal(originOf(ses, own(ses)), 'session bbbbbbbb')
+  assert.equal(originOf('a (2026-12-07)', own('a (2026-12-07)')), 'unknown session')
+  const old = 'a (2026-10-01)'
+  assert.equal(originOf(old, own(old)), 'idle 67 days')
+})
+
+const FILE = [
+  'o1 (2026-12-01, session: cccccccc)',
+  'f1 (2026-10-01, session: dddddddd)',
+  'x1 (2026-12-06, worktree: v, session: bbbbbbbb)',
+  'm1 (2026-12-07, session: aaaaaaaa)',
+  'x2 (2026-12-06, worktree: w, session: eeeeeeee)',
+  's1 (2026-12-07, session: aaaaaaaa, agent: Explore, by: claude)',
+  'm2 (2026-11-01, session: aaaaaaaa, tags: t)',
+]
+
+test('viewItems orders mine, subagents, other (own worktree first), forgotten', () => {
+  const entries = viewItems(FILE, {}, viewer)
+  assert.deepEqual(entries.map((e) => e.item.split(' ')[0]), ['m1', 'm2', 's1', 'x2', 'o1', 'x1', 'f1'])
+  assert.deepEqual(entries.map((e) => e.label), ['mine', 'mine', 'agent', 'other', 'other', 'other', 'forgotten'])
+  assert.equal(entries[6].reason, 'idle 67 days')
+})
+
+test('viewItems in the main checkout puts items without a worktree first among other sessions', () => {
+  const items = ['b (2026-12-06, worktree: v, session: bbbbbbbb)', 'r (2026-12-06, session: cccccccc)']
+  const entries = viewItems(items, {}, { ...viewer, here: null })
+  assert.deepEqual(entries.map((e) => e.item[0]), ['r', 'b'])
+})
+
+test('viewItems reads each item its own notes', () => {
+  const items = ['n (2026-10-01, session: bbbbbbbb)', 'q (2026-10-01, session: bbbbbbbb)']
+  const entries = viewItems(items, { [items[0]]: [{ date: '2026-12-05', text: 'x' }] }, viewer)
+  assert.deepEqual(entries.map((e) => e.label), ['other', 'forgotten'])
+})
+
+test('a session in worktree w sees a worktree w item of another session first among the others', () => {
+  const items = ['x (2026-12-06, session: bbbbbbbb)', 'y (2026-12-06, worktree: w, session: aaaaaaaa)']
+  const entries = viewItems(items, {}, { ...viewer, me: 'cccccccc' })
+  assert.deepEqual(entries.map((e) => e.item[0]), ['y', 'x'])
+})
+
+test('formatList: the spec example, all-mine, and empty', () => {
+  const items = [
+    'fix flaky login test (2026-12-07, session: aaaaaaaa)',
+    'retry helper swallows errors (2026-12-07, session: aaaaaaaa, agent: Explore)',
+    'rename config key (2026-12-07, session: 9f8e7d6c)',
+    'check pagination (2026-12-07, worktree: open-google-doc, session: 7a7a7a7a)',
+    'update README badges (2026-10-14, session: 1b1b1b1b)',
+  ]
+  const text = formatList(viewItems(items, {}, { ...viewer, here: null, live: new Set(['w', 'open-google-doc']) }))
+  assert.equal(text, [
+    'Mine', '1. fix flaky login test',
+    'My subagents', '2. retry helper swallows errors (Explore)',
+    'Other sessions', '3. rename config key (session 9f8e7d6c)', '4. check pagination (worktree open-google-doc)',
+    'Forgotten', '5. update README badges (idle 54 days)',
+  ].join('\n'))
+  const mine = ['a (2026-01-01, session: aaaaaaaa)', 'b (2026-12-07, session: aaaaaaaa, tags: t, u)']
+  assert.equal(formatList(viewItems(mine, {}, viewer)), '1. a\n2. b #t #u')
+  assert.equal(formatList([]), 'Todo list is empty.')
+})
+
+test('viewerOf reads the live worktrees and today from io', async () => {
+  const dir = await scratch(); const wt = repoWithWorktree(dir, 'live')
+  const v = await viewerOf(nodeIo({ today: '2026-12-07' }), dir, { me: 'aaaaaaaa', here: 'live' })
+  assert.deepEqual([v.me, v.here, v.today, [...v.live]], ['aaaaaaaa', 'live', '2026-12-07', ['live']])
+  assert.ok(wt)
+  const failing = { ...io(), run: async () => ({ exitCode: 128, stdout: '', stderr: '' }) }
+  assert.equal((await viewerOf(failing, dir, { me: null, here: null })).live, null)
+})
+
+test('list filters by tag inside the view; list and listWithOrder never write', async () => {
+  const dir = await scratch(); repoWithWorktree(dir, 'live'); await mkdir(join(dir, '.todo'))
+  const content = '# Todo\n\n- [ ] r (2026-12-06, session: bbbbbbbb, tags: t)\n- [ ] gone (2026-12-06, worktree: dead, session: bbbbbbbb, tags: t)\n- [ ] u (2026-12-06, session: aaaaaaaa)\n  - 2026-12-06: n\n'
+  await writeFile(join(dir, '.todo/todo.md'), content)
+  const v = await viewerOf(nodeIo({ today: '2026-12-07' }), dir, { me: 'aaaaaaaa', here: null })
+  const entries = await list(io(), dir, { tag: 't', viewer: v })
+  assert.deepEqual(entries.map((e) => [e.item.split(' ')[0], e.label, e.reason]), [['r', 'other', null], ['gone', 'forgotten', 'worktree removed']])
+  const loaded = await listWithOrder(io(), dir, v)
+  assert.deepEqual(loaded.entries.map((e) => e.label), ['mine', 'other', 'forgotten'])
+  assert.deepEqual(loaded.order, ['t'])
+  assert.deepEqual(loaded.notes['u (2026-12-06, session: aaaaaaaa)'], [{ date: '2026-12-06', text: 'n' }])
+  assert.equal(await read(dir), content)
 })

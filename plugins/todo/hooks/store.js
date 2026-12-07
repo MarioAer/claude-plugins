@@ -11,6 +11,10 @@ export const MAX_LEN = 2000
 export const META = /\s\((?<date>\d{4}-\d{2}-\d{2})(?<branch>, branch: [^,)]*)?(?<worktree>, worktree: [^,)]*)?(?<session>, session: [0-9a-f]{8})?(?<agent>, agent: [^,)]*)?(?<by>, by: claude)?(?<tags>, tags: (?<taglist>[^)]*))?\)$/
 export const TAG = /^[a-z0-9][a-z0-9_-]{0,23}$/
 export const MAX_TAGS = 8
+// A session id on an item line: exactly 8 lowercase hex characters.
+export const SESSION_ID = /^[0-9a-f]{8}$/
+// An item with no activity for more than this many days is forgotten (never one of the viewer's own).
+export const STALE_DAYS = 14
 // One colour per tag, by the tag's position in tagOrder, modulo eight.
 export const PALETTE = ['cyan', 'magenta', 'yellow', 'green', 'blue', 'red', 'cyanBright', 'magentaBright']
 export const LOCK = { tries: 20, waitMs: 50, staleMs: 10000 }
@@ -69,12 +73,12 @@ export function stripMeta(item) {
 // The first 8 characters of a session id, lowercased, when they are hex; else null.
 export function shortId(id) {
   const head = typeof id === 'string' ? id.slice(0, 8).toLowerCase() : ''
-  return /^[0-9a-f]{8}$/.test(head) ? head : null
+  return SESSION_ID.test(head) ? head : null
 }
 
 // A subagent type as one field value: no comma or parenthesis; 'subagent' when nothing is left.
 export function agentLabel(type) {
-  const label = typeof type === 'string' ? type.replace(/[,)]/g, '').trim() : ''
+  const label = typeof type === 'string' ? type.replace(/[,)\r\n]/g, '').trim() : ''
   return label === '' ? 'subagent' : label
 }
 
@@ -243,65 +247,82 @@ export async function liveWorktrees(io, root) {
   return live
 }
 
-const removed = (item, live) => {
-  const owner = itemWorktree(item)
-  return owner !== null && !live.has(owner)
+// The viewing session: its short id (null when unknown), its worktree (null in the main checkout),
+// the linked worktrees git lists (null when git failed) and today's date.
+export async function viewerOf(io, root, { me, here }) {
+  return { me, here, live: await liveWorktrees(io, root), today: io.today() }
 }
 
-// Closes, in one write, every open item whose worktree is not in live, with a `worktree removed` note
-// after its existing notes. Resolves to the number closed.
-export async function closeRemoved(io, root, live) {
-  let closed = 0
-  await edit(io, root, (lines) => {
-    const out = []
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (!line.startsWith('- [ ] ') || !removed(line.slice(6), live)) { out.push(line); continue }
-      out.push(`- [x] ${line.slice(6)}`)
-      while (i + 1 < lines.length && lines[i + 1].startsWith('  - ')) out.push(lines[++i])
-      out.push(`  - ${io.today()}: worktree removed`)
-      closed++
-    }
-    return closed > 0 ? out : null
+const isDate = (date) => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().startsWith(date)
+
+// The later of the item date and its newest dated note; null when neither is a valid date.
+export function lastActivity(item, notes) {
+  const dates = [itemDate(item), ...notes.map((note) => note.date)].filter(isDate)
+  return dates.length === 0 ? null : dates.reduce((a, b) => (b > a ? b : a))
+}
+
+const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000)
+
+// The viewer's relation to one open item (notes: that item's notes); the first matching row wins.
+export function ownerOf(item, notes, viewer) {
+  const session = itemSession(item)
+  if (viewer.me !== null && session === viewer.me) return { label: itemAgent(item) === null ? 'mine' : 'agent', reason: null }
+  const worktree = itemWorktree(item)
+  if (viewer.live !== null && worktree !== null && !viewer.live.has(worktree)) return { label: 'forgotten', reason: 'worktree removed' }
+  const last = lastActivity(item, notes)
+  const idle = last === null ? 0 : daysBetween(last, viewer.today)
+  if (idle > STALE_DAYS) return { label: 'forgotten', reason: `idle ${idle} days` }
+  return { label: 'other', reason: null }
+}
+
+// The short origin printed after an item that is not the viewer's own; null for mine.
+export function originOf(item, owner) {
+  if (owner.label === 'mine') return null
+  if (owner.label === 'agent') return itemAgent(item)
+  if (owner.label === 'forgotten') return owner.reason
+  const worktree = itemWorktree(item)
+  if (worktree !== null) return `worktree ${worktree}`
+  const session = itemSession(item)
+  return session === null ? 'unknown session' : `session ${session}`
+}
+
+const LABELS = ['mine', 'agent', 'other', 'forgotten']
+const HEADINGS = { mine: 'Mine', agent: 'My subagents', other: 'Other sessions', forgotten: 'Forgotten' }
+
+// Every open item with its label: mine, my subagents, other sessions, forgotten. Inside other sessions,
+// items of the viewer's own worktree come first (null is the main checkout). File order otherwise.
+export function viewItems(items, notes, viewer) {
+  const entries = items.map((item) => ({ item, ...ownerOf(item, notes[item] ?? [], viewer) }))
+  const ahead = (entry) => (entry.label === 'other' && itemWorktree(entry.item) !== viewer.here ? 1 : 0)
+  return LABELS.flatMap((label) => {
+    const group = entries.filter((entry) => entry.label === label)
+    return [...group.filter((entry) => ahead(entry) === 0), ...group.filter((entry) => ahead(entry) === 1)]
   })
-  return closed
 }
 
-// The items one session sees. In a worktree: its own items, then repo-wide ones; other worktrees'
-// items are left out. In the main checkout (here null): repo-wide first, then each worktree's items
-// in order of first appearance.
-export function viewItems(items, here) {
-  if (here !== null) {
-    return [...items.filter((item) => itemWorktree(item) === here), ...items.filter((item) => itemWorktree(item) === null)]
+// The text of a view for the user: a plain numbered list when every entry is mine, else one heading per
+// non-empty group over continuously numbered rows.
+export function formatList(entries) {
+  if (entries.length === 0) return 'Todo list is empty.'
+  let number = 0
+  const row = (entry) => {
+    const tags = itemTags(entry.item).map((tag) => ` #${tag}`).join('')
+    const origin = originOf(entry.item, entry)
+    return `${++number}. ${stripMeta(entry.item)}${tags}${origin === null ? '' : ` (${origin})`}`
   }
-  const scopes = [null]
-  for (const item of items) if (!scopes.includes(itemWorktree(item))) scopes.push(itemWorktree(item))
-  return scopes.flatMap((scope) => items.filter((item) => itemWorktree(item) === scope))
+  if (entries.every((entry) => entry.label === 'mine')) return entries.map(row).join('\n')
+  return LABELS.flatMap((label) => {
+    const group = entries.filter((entry) => entry.label === label)
+    return group.length === 0 ? [] : [HEADINGS[label], ...group.map(row)]
+  }).join('\n')
 }
 
-// The file's content after closing items of removed worktrees. The lock is taken only when an open
-// item names a worktree git no longer lists, so plain reads never write.
-async function freshContent(io, root) {
-  const path = `${root}/.todo/todo.md`
-  const content = (await io.read(path)) ?? ''
-  if (!openItems(content).some((item) => itemWorktree(item) !== null)) return content
-  const live = await liveWorktrees(io, root)
-  if (live === null || !openItems(content).some((item) => removed(item, live))) return content
-  try {
-    await closeRemoved(io, root, live)
-  } catch (error) {
-    if (!(error instanceof Refused)) throw error
-    // Closing failed (locked, or not writable): still show the list, without the removed items.
-    return content.split('\n').map((line) => (line.startsWith('- [ ] ') && removed(line.slice(6), live) ? `- [x] ${line.slice(6)}` : line)).join('\n')
-  }
-  return (await io.read(path)) ?? ''
-}
-
-export async function list(io, root, { tag = null, here = null } = {}) {
-  const folder = `${root}/.todo`
-  await checkLinks(io, folder)
-  const items = viewItems(openItems(await freshContent(io, root)), here)
-  return tag === null ? items : items.filter((item) => itemTags(item).includes(tag))
+// The whole view, optionally one tag of it. Reads only; no read path writes todo.md.
+export async function list(io, root, { tag = null, viewer }) {
+  await checkLinks(io, `${root}/.todo`)
+  const content = (await io.read(`${root}/.todo/todo.md`)) ?? ''
+  const entries = viewItems(openItems(content), itemNotes(content), viewer)
+  return tag === null ? entries : entries.filter((entry) => itemTags(entry.item).includes(tag))
 }
 
 // The lock is a directory, so sessions in every worktree serialise against each other. The file
@@ -376,7 +397,7 @@ export async function add(io, { root, branch, worktree = null, session = null, a
     const meta = [io.today()]
     if (branch) meta.push(`branch: ${branch}`)
     if (scope.worktree) meta.push(`worktree: ${scope.worktree}`)
-    const owner = /^[0-9a-f]{8}$/.test(session ?? '') ? session : null
+    const owner = SESSION_ID.test(session ?? '') ? session : null
     if (owner) meta.push(`session: ${owner}`)
     if (owner && agent && byClaude) meta.push(`agent: ${agentLabel(agent)}`)
     if (byClaude) meta.push('by: claude')
@@ -403,6 +424,14 @@ async function edit(io, root, change) {
   })
 }
 
+// The items a done can still reach by worktree scope: in a worktree its own, then repo-wide ones; in the
+// main checkout every item, repo-wide first. Task 4 replaces this with a match on every open item.
+function scopedItems(items, here) {
+  const first = items.filter((item) => itemWorktree(item) === here)
+  if (here !== null) return [...first, ...items.filter((item) => itemWorktree(item) === null)]
+  return [...first, ...items.filter((item) => itemWorktree(item) !== null)]
+}
+
 // Closes the one open item of the view whose text, without metadata and ignoring case, is text.
 // Claude's close gets a `done by claude` note. A missing file is never created.
 export async function closeByText(io, { root, here, text, byClaude }) {
@@ -411,7 +440,7 @@ export async function closeByText(io, { root, here, text, byClaude }) {
   const wanted = text.toLowerCase()
   let closed = null
   await edit(io, root, (lines) => {
-    const match = viewItems(openItems(lines.join('\n')), here).find((item) => stripMeta(item).toLowerCase() === wanted)
+    const match = scopedItems(openItems(lines.join('\n')), here).find((item) => stripMeta(item).toLowerCase() === wanted)
     if (match === undefined) return null
     let index = lines.indexOf(`- [ ] ${match}`)
     lines[index] = `- [x] ${match}`
@@ -469,10 +498,10 @@ export async function setTags(io, root, item, tags) {
   return written ? updated : null
 }
 
-// The open items, the colour order and each item's notes from one read, for the pane.
-export async function listWithOrder(io, root, here = null) {
-  const folder = `${root}/.todo`
-  await checkLinks(io, folder)
-  const content = await freshContent(io, root)
-  return { items: viewItems(openItems(content), here), order: tagOrder(content), notes: itemNotes(content) }
+// The view, the colour order and each item's notes from one read, for the pane.
+export async function listWithOrder(io, root, viewer) {
+  await checkLinks(io, `${root}/.todo`)
+  const content = (await io.read(`${root}/.todo/todo.md`)) ?? ''
+  const notes = itemNotes(content)
+  return { entries: viewItems(openItems(content), notes, viewer), order: tagOrder(content), notes }
 }
