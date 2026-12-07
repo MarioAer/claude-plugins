@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted, TestBody } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { host, typed, todoFile } from './host'
+import { host, typed, ended, todoFile, TODAY } from './host'
 import type { HostOptions } from './host'
 
 const SURFACES = ['terminal', 'desktop'] as const
@@ -26,6 +26,16 @@ const FIVE = '# Todo\n\n' + ['a', 'b', 'c', 'd', 'e'].map((x, i) => `- [ ] ${x} 
 const TAGGED3 = '# Todo\n\n- [x] old (2026-01-01, tags: build)\n- [ ] a (2026-01-02, tags: auth, build)\n- [ ] b (2026-01-03)\n- [ ] c (2026-01-04, tags: build)\n'
 // The first two of store.js's PALETTE, which tag colours index by tag order.
 const PALETTE = ['cyan', 'magenta']
+
+// The host's session is 1a2b3c4d. Items of other sessions carry 9f8e7d6c; an item idle for years is forgotten.
+const MIXED = '# Todo\n\n' + [
+  `- [ ] other thing (${TODAY}, session: 9f8e7d6c, tags: auth)`,
+  `- [ ] mine one (${TODAY}, session: 1a2b3c4d)`,
+  `- [ ] sub one (${TODAY}, session: 1a2b3c4d, agent: Explore)`,
+  `- [ ] plain other (${TODAY}, session: 9f8e7d6c)`,
+  '- [ ] old one (2020-01-01, session: aaaaaaaa)',
+].map((line) => line + '\n').join('')
+const HEADINGS = ['Mine', 'My subagents', 'Other sessions', 'Forgotten']
 
 const bare = (command = 'todo') => typed('', command)
 const prompt = (text: string) => ({ text, wait: false, origin: { kind: 'composer' } })
@@ -96,12 +106,12 @@ each('band shows the open count after an add, with a 10 s timer', async (surface
   expect(await ui.find(counts)).toBeUndefined()
   await $.command.run(typed('gamma'))
   // The mod's $.ui.invalidate drew the mounted band: nothing here asked it to redraw.
-  expect((await ui.find({ type: 'Text', text: 'Todo: 3 open' }))?.text).toBe('Todo: 3 open')
+  expect((await ui.find({ type: 'Text', text: 'Todo: 1 mine · 3 open' }))?.text).toBe('Todo: 1 mine · 3 open')
   // bandUntil lapses, but nothing invalidates the band yet: only the 10 s timer does.
   gate.lapsed = true
-  expect((await ui.find(counts))?.text).toBe('Todo: 3 open')
+  expect((await ui.find(counts))?.text).toBe('Todo: 1 mine · 3 open')
   await h.clock.advance(9_900)
-  expect((await ui.find(counts))?.text).toBe('Todo: 3 open')   // the timer is not due before 10 s
+  expect((await ui.find(counts))?.text).toBe('Todo: 1 mine · 3 open')   // the timer is not due before 10 s
   await h.clock.advance(200)
   expect(await ui.find(counts)).toBeUndefined()
   await ui.unmount()
@@ -120,6 +130,31 @@ each('band hides once bandUntil has passed and when there are no items', async (
   h.files.delete(todoFile())
   await $.command.run(typed('list'))
   expect(await ui.find(counts)).toBeUndefined()
+  await ui.unmount()
+})
+
+each('band counts my own and my subagents items before the open count', async (surface, $, on) => {
+  host(on, { surfaces: [surface], files: { [todoFile()]: MIXED } })
+  await $.command.run(typed('list'))
+  const ui = await $.ui.mount({ ...BAND, surface })
+  expect((await ui.find(counts))?.text).toBe('Todo: 2 mine · 5 open')
+  await ui.unmount()
+})
+
+each('band says only the open count when none is mine', async (surface, $, on) => {
+  host(on, { surfaces: [surface], files: { [todoFile()]: TWO } })
+  await $.command.run(typed('list'))
+  const ui = await $.ui.mount({ ...BAND, surface })
+  expect((await ui.find(counts))?.text).toBe('Todo: 2 open')
+  await ui.unmount()
+})
+
+each('band says only the open count when every item is another session\'s and recent', async (surface, $, on) => {
+  const others = `# Todo\n\n- [ ] theirs one (${TODAY}, session: 9f8e7d6c)\n- [ ] theirs two (${TODAY}, session: aaaaaaaa)\n`
+  host(on, { surfaces: [surface], files: { [todoFile()]: others } })
+  await $.command.run(typed('list'))
+  const ui = await $.ui.mount({ ...BAND, surface })
+  expect((await ui.find(counts))?.text).toBe('Todo: 2 open')
   await ui.unmount()
 })
 
@@ -274,6 +309,7 @@ for (const surface of ['terminal', 'vscode'] as const) {
 
 test('the pane never draws a heading with no rows under it at the window edge', async ($, on) => {
   // 10-entry window: #t and its 8 rows, then the untagged heading as the 10th entry, its row cut off.
+  // Mine, so no ownership heading takes a row of the window.
   const many = '# Todo\n\n' + Array.from({ length: 8 }, (_, i) => `- [ ] t${i + 1} (2026-01-01, tags: t)\n`).join('') + '- [ ] plain (2026-01-01)\n'
   const { ui } = await review('terminal', $, on, many)
   expect(await texts(ui), 'the cut-off heading is not drawn').not.toContain('untagged')
@@ -282,7 +318,7 @@ test('the pane never draws a heading with no rows under it at the window edge', 
 })
 
 each('a long list draws a window around the cursor with counts above and below', async (surface, $, on) => {
-  const many = '# Todo\n\n' + Array.from({ length: 20 }, (_, i) => `- [ ] item${i + 1} (2026-01-01)\n`).join('')
+  const many = '# Todo\n\n' + Array.from({ length: 20 }, (_, i) => `- [ ] item${i + 1} (2026-01-01, session: 1a2b3c4d)\n`).join('')
   const { ui } = await review(surface, $, on, many)
   expect(await texts(ui)).toContain('▼ 11 more')
   expect((await texts(ui)).some((t) => t.startsWith('▲'))).toBe(false)
@@ -384,7 +420,8 @@ each('done on a line that vanished reports it, writes nothing, keeps the pane op
 })
 
 each('an add while the pane is open refreshes its rows and keeps the cursor', async (surface, $, on) => {
-  const { ui } = await review(surface, $, on)
+  // The items are this session's, so the add lands after them; the view lists the session's own items first.
+  const { ui } = await review(surface, $, on, TWO.replace(/\)\n/g, ', session: 1a2b3c4d)\n'))
   await ui.press({ key: 'down' })
   await $.command.run(typed('gamma'))
   expect(await texts(ui)).toContain('  3. gamma')
@@ -548,5 +585,82 @@ each('the capture input keeps its draft across redraws', async (surface, $, on) 
   await ui.input({ key: 'capture', text: 'half typed', kind: 'change' })
   await ui.redraw()
   expect((await ui.find({ type: 'Input', key: 'capture' }))?.props.value).toBe('half typed')
+  await ui.unmount()
+})
+
+// The headings the pane drew, in order: the bold Texts whose text is one of the four.
+const headingsOf = async (ui: Mounted) => (await ui.findAll({ type: 'Text' })).filter((t) => t.props.bold === true && HEADINGS.includes(t.text)).map((t) => t.text)
+
+each('the pane groups by ownership: the four headings in order with the tag headings beneath', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, MIXED)
+  // The window holds ten rows around the cursor: the top shows the first three blocks, the end the last two.
+  expect(await headingsOf(ui)).toEqual(['Mine', 'My subagents', 'Other sessions'])
+  expect(await cursor(ui)).toBe('1. mine one')
+  expect((await ui.findAll({ type: 'Text', text: '#auth' })).some((t) => t.props.bold === true), 'a tag heading under Other sessions').toBe(true)
+  await ui.press({ key: 'end' })
+  expect(await headingsOf(ui)).toEqual(['Other sessions', 'Forgotten'])
+  const rows = (await texts(ui)).filter((text) => HEADINGS.includes(text) || text === 'untagged' || /^[▶▷ ] \d/.test(text))
+  expect(rows.slice(rows.indexOf('Other sessions'))).toEqual(['Other sessions', '  3. other thing', 'untagged', '  4. plain other', 'Forgotten', 'untagged', '▶ 5. old one'])
+  await ui.unmount()
+})
+
+each('the pane keeps the headings for a subagent item even when no other session has any', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, `# Todo\n\n- [ ] one (${TODAY}, session: 1a2b3c4d)\n- [ ] two (${TODAY}, session: 1a2b3c4d, agent: Explore)\n`)
+  expect(await headingsOf(ui)).toEqual(['Mine', 'My subagents'])
+  await ui.unmount()
+})
+
+each('the pane draws no ownership heading when every item is mine', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, `# Todo\n\n- [ ] one (${TODAY}, session: 1a2b3c4d)\n`)
+  expect(await headingsOf(ui)).toEqual([])
+  expect(await cursor(ui)).toBe('1. one')
+  await ui.unmount()
+})
+
+each('items without a session field draw under Other sessions, next to owned ones', async (surface, $, on) => {
+  const file = `# Todo\n\n- [ ] legacy (${TODAY})\n- [ ] mine (${TODAY}, session: 1a2b3c4d)\n- [ ] theirs (${TODAY}, session: 9f8e7d6c)\n`
+  const { ui } = await review(surface, $, on, file)
+  expect(await headingsOf(ui)).toEqual(['Mine', 'Other sessions'])
+  expect(await cursor(ui)).toBe('1. mine')
+  expect((await texts(ui)).filter((text) => /^[▶▷ ] \d/.test(text))).toEqual(['▶ 1. mine', '  2. legacy', '  3. theirs'])
+  await ui.press({ key: 'down' })
+  expect(await texts(ui)).toContain('unknown session')
+  await ui.unmount()
+})
+
+each('after done the refreshed pane still groups by ownership, the viewer rebuilt from the view\'s own session', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, MIXED)
+  expect(await headingsOf(ui)).toEqual(['Mine', 'My subagents', 'Other sessions'])
+  await ui.press({ key: 'done' })   // the cursor is on "mine one", the only Mine item
+  expect(await headingsOf(ui)).toEqual(['My subagents', 'Other sessions'])   // the ten-row window ends before Forgotten
+  expect(await cursor(ui)).toBe('1. sub one')
+  await ui.unmount()
+})
+
+each('after a /clear the refreshed pane groups by the new session id, not the one it was opened with', async (surface, $, on) => {
+  const { h, ui } = await review(surface, $, on, MIXED)
+  await $.session.end(ended('clear'))
+  h.sessionId = '9f8e7d6c-0000-4000-8000-000000000000'
+  await $.turn.start({ text: 'go', turnId: 't1' })   // carries the 1a2b3c4d items over to 9f8e7d6c
+  await ui.press({ key: 'done' })                     // the line under the cursor was restamped: nothing closes, the pane re-reads
+  expect(h.toasts.at(-1)).toBe('Todo item changed on disk: mine one')
+  const headings = await headingsOf(ui)
+  expect(headings).toContain('Mine')
+  expect(headings).not.toContain('Other sessions')   // every item but the forgotten one is now this session's
+  await ui.unmount()
+})
+
+each('the card shows where an item came from: another session, a subagent, a forgotten reason', async (surface, $, on) => {
+  const { ui } = await review(surface, $, on, MIXED)
+  const origin = async () => (await ui.findAll({ type: 'Text', dimColor: true })).map((t) => t.text).filter((text) => /^(session |worktree |Explore|idle )/.test(text))
+  expect(await origin(), 'mine: its session only').toEqual(['session 1a2b3c4d'])
+  await ui.press({ key: 'down' })
+  expect(await origin(), 'a subagent item names its type').toEqual(['Explore · session 1a2b3c4d'])
+  await ui.press({ key: 'down' })
+  expect(await origin(), "another session's item names that session").toEqual(['session 9f8e7d6c'])
+  await ui.press({ key: 'end' })
+  const reason = await origin()
+  expect(reason).toHaveLength(1)
+  expect(reason[0]).toMatch(/^idle \d+ days · session aaaaaaaa$/)
   await ui.unmount()
 })

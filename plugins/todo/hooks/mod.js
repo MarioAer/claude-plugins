@@ -22,11 +22,17 @@ let warned = false
 // Items added since the current turn started, for the line under its answer.
 let turnAdds = 0
 
-export function resetCapture() { capture = null; warned = false; turnAdds = 0 }
+// The main session's short id as last read (null when unknown), and the ids a /clear ended under whose
+// items are not yet carried over to the new one, oldest first. Subagents' items are stamped with the
+// main session's id.
+let mainSession = null
+let cleared = []
+
+export function resetCapture() { capture = null; warned = false; turnAdds = 0; mainSession = null; cleared = [] }
 
 // What the band and the pane draw from. Written only from events, never while drawing.
 const BAND_MS = 10000
-const EMPTY_VIEW = { root: null, here: null, items: [], order: [], notes: {}, bandUntil: 0, pane: null, capture: null }
+const EMPTY_VIEW = { root: null, here: null, me: null, owners: {}, items: [], order: [], notes: {}, bandUntil: 0, pane: null, capture: null }
 
 async function getView($) {
   const { value } = await $.state.get({ plugin: 'todo', key: 'view' })
@@ -58,35 +64,43 @@ export function colorOf(tag, order) {
   return store.PALETTE[index % store.PALETTE.length]
 }
 
-// The view's items in display order: in the main checkout one block per scope (repo-wide first, then
-// each worktree), each grouped by tag; in a worktree, its own and the repo-wide items grouped by tag.
-// Exported for tests.
-export function scopeBlocks(items, order, here) {
-  const scoped = here === null && items.some((item) => store.itemWorktree(item) !== null)
-  if (!scoped) return [{ worktree: undefined, groups: arrange(items, order) }]
-  const scopes = []
-  for (const item of items) if (!scopes.includes(store.itemWorktree(item))) scopes.push(store.itemWorktree(item))
-  return scopes.map((worktree) => ({ worktree, groups: arrange(items.filter((item) => store.itemWorktree(item) === worktree), order) }))
+// An item's label for the viewing session; one a view stored by 0.8.x has no owner for counts as another session's.
+const labelOf = (item, owners) => owners[item]?.label ?? 'other'
+
+// The view's items in display order: one block per non-empty label (mine, my subagents, other sessions,
+// forgotten), each grouped by tag with the store's order kept inside a group; one block without a label
+// when every item is mine. Exported for tests.
+export function scopeBlocks(items, order, owners) {
+  const blocks = store.LABELS.map((label) => ({ label, items: items.filter((item) => labelOf(item, owners) === label) })).filter((block) => block.items.length > 0)
+  if (blocks.every((block) => block.label === 'mine')) return [{ label: undefined, groups: arrange(items, order) }]
+  return blocks.map((block) => ({ label: block.label, groups: arrange(block.items, order) }))
 }
 
-// The view's items (display order), tag order and notes from a fresh read.
-async function loadView(io, root, here) {
-  const { items, order, notes } = await store.listWithOrder(io, root, here)
-  return { items: scopeBlocks(items, order, here).flatMap((b) => b.groups.flatMap((g) => g.items)), order, notes }
+// The view's items (display order), their owners, tag order and notes from a fresh read: every open item, whoever's.
+async function loadView(io, root, { me, here }) {
+  const viewer = await store.viewerOf(io, root, { me, here })
+  const { entries, order, notes } = await store.listWithOrder(io, root, viewer)
+  const owners = Object.fromEntries(entries.map(({ item, label, reason }) => [item, { label, reason }]))
+  const items = entries.map((entry) => entry.item)
+  return { items: scopeBlocks(items, order, owners).flatMap((b) => b.groups.flatMap((g) => g.items)), owners, order, notes }
 }
 
 export function summary(pane) {
   return `Review: ${pane.done} done, ${pane.notes} notes, ${pane.retagged} retagged`
 }
 
+// The session a stored view is drawn for: the id read last, which a /clear changes while the view is
+// kept; the view's own after a reload, until the next read.
+const meOf = (view) => mainSession ?? view.me ?? null
+
 // Refreshes the open items and shows the band for BAND_MS; a timer redraws once it lapses.
 async function showBand($, root, here) {
-  let loaded = { items: [], order: [], notes: {} }
-  try { loaded = await loadView(modsIo($), root, here) } catch { /* the refusal was already reported */ }
+  let loaded = { items: [], owners: {}, order: [], notes: {} }
+  try { loaded = await loadView(modsIo($), root, { me: mainSession, here }) } catch { /* the refusal was already reported */ }
   // An open pane keeps its cursor, clamped to the fresh list; an emptied list ends the review.
   const before = await getView($)
   const pane = before.pane && loaded.items.length > 0 ? { ...before.pane, index: Math.min(before.pane.index, loaded.items.length - 1) } : null
-  await setView($, (current) => ({ ...current, root, here, ...loaded, bandUntil: Date.now() + BAND_MS, pane }))
+  await setView($, (current) => ({ ...current, root, here, me: mainSession, ...loaded, bandUntil: Date.now() + BAND_MS, pane }))
   if (before.pane !== null && pane === null) {
     await $.ui.close({ id: PANE })
     $.ui.toast(summary(before.pane))
@@ -100,9 +114,10 @@ async function renderBand($, e, next) {
   const shown = view.pane !== null || view.bandUntil > Date.now()
   if (!shown || view.items.length === 0) return next(e)
   const { Box, Text, Button } = $.ui.resolve(e)
+  const mine = view.items.filter((item) => ['mine', 'agent'].includes(labelOf(item, view.owners ?? {}))).length
   return Box({ gap: 1, children: [
-    Text({ dimColor: true, children: `Todo: ${view.items.length} open` }),
-    Button({ key: 'review', label: 'review', hotkey: 'r', plain: true, onPress: () => openPane($, view.root, view.here) }),
+    Text({ dimColor: true, children: mine === 0 ? `Todo: ${view.items.length} open` : `Todo: ${mine} mine · ${view.items.length} open` }),
+    Button({ key: 'review', label: 'review', hotkey: 'r', plain: true, onPress: () => openPane($, view.root, view.here, meOf(view)) }),
   ] })
 }
 
@@ -112,10 +127,10 @@ const WINDOW = 10
 // Below this many columns the detail card goes first and shows only the latest note.
 const NARROW = 60
 
-async function openPane($, root, here) {
-  const loaded = await loadView(modsIo($), root, here)
+async function openPane($, root, here, me) {
+  const loaded = await loadView(modsIo($), root, { me, here })
   const pane = { index: 0, noteFor: null, tagsFor: null, draft: null, lastDone: null, done: 0, notes: 0, retagged: 0 }
-  await setView($, (view) => ({ ...view, root, here, ...loaded, pane }))
+  await setView($, (view) => ({ ...view, root, here, me, ...loaded, pane }))
   await $.ui.open({ id: PANE, title: 'Todo review', focus: true, closeOnEscape: true })
 }
 
@@ -125,18 +140,19 @@ async function openPane($, root, here) {
 async function refreshPane($, keep, counts = {}) {
   const view = await getView($)
   if (view.pane === null) return
-  let loaded = { items: view.items, order: view.order, notes: view.notes }
-  try { loaded = await loadView(modsIo($), view.root, view.here) } catch { /* keep what was shown */ }
+  let loaded = { items: view.items, owners: view.owners ?? {}, order: view.order, notes: view.notes }
+  const me = meOf(view)
+  try { loaded = await loadView(modsIo($), view.root, { me, here: view.here }) } catch { /* keep what was shown */ }
   const pane = { ...view.pane, ...counts, noteFor: null, tagsFor: null, draft: null }
   if (loaded.items.length === 0) {
-    await setView($, (v) => ({ ...v, ...loaded, pane: null }))
+    await setView($, (v) => ({ ...v, me, ...loaded, pane: null }))
     await $.ui.close({ id: PANE })
     $.ui.toast(summary(pane))
     return
   }
   const found = keep === null ? -1 : loaded.items.indexOf(keep)
   const index = found >= 0 ? found : Math.min(view.pane.index, loaded.items.length - 1)
-  await setView($, (v) => ({ ...v, ...loaded, pane: { ...pane, index } }))
+  await setView($, (v) => ({ ...v, me, ...loaded, pane: { ...pane, index } }))
 }
 
 // j, k, g and e: the new index from the old one and the list length, clamped, never wrapping.
@@ -232,15 +248,25 @@ async function tagsAction($, value) {
 export function itemMeta(item) {
   const match = store.META.exec(item)
   if (!match) return { date: null, branch: null }
-  return { date: match[0].slice(2, 12), branch: match[1] ? match[1].slice(', branch: '.length) : null }
+  const { date, branch } = match.groups
+  return { date, branch: branch ? branch.slice(', branch: '.length) : null }
+}
+
+// The card's origin line: where the item came from (`store.originOf`), its session and its worktree,
+// each once; empty for a mine item with neither. Exported for tests.
+export function originLine(item, owner) {
+  const session = store.itemSession(item)
+  const worktree = store.itemWorktree(item)
+  const parts = [store.originOf(item, owner), session && `session ${session}`, worktree && `worktree ${worktree}`]
+  return [...new Set(parts.filter(Boolean))].join(' · ')
 }
 
 // List entries in display order, headings included, and the cursor's entry. Exported for tests.
-export function listEntries(items, order, here = null) {
+export function listEntries(items, order, owners = {}) {
   const entries = []
   let position = 0
-  for (const block of scopeBlocks(items, order, here)) {
-    if (block.worktree !== undefined) entries.push({ worktreeHeading: block.worktree })
+  for (const block of scopeBlocks(items, order, owners)) {
+    if (block.label !== undefined) entries.push({ ownerHeading: block.label })
     for (const group of block.groups) {
       entries.push({ heading: group.tag })
       for (const item of group.items) entries.push({ item, index: position++ })
@@ -250,7 +276,7 @@ export function listEntries(items, order, here = null) {
 }
 
 // Splits list entries into the groups the pane draws as one Box each. A heading opens a new group
-// unless the open one holds no item yet (a worktree heading over its first tag heading); rows a
+// unless the open one holds no item yet (an owner heading over its first tag heading); rows a
 // window starts on mid-group form a group without a heading; headings a window ends on, cut off
 // from their rows, are dropped (the "more" count below already counts those rows). Exported for tests.
 export function groupEntries(entries) {
@@ -295,11 +321,9 @@ async function renderPane($, e, next) {
   // The list: a header with the focus badge, then the rows around the cursor, one Box per group.
   // Spacing uses step names: a graphical surface gives rows and groups room, the terminal draws
   // `sm` as no row and `md` as one, so it keeps its density.
-  const { shown, above, below } = windowOf(listEntries(view.items, view.order, view.here ?? null), pane.index)
+  const { shown, above, below } = windowOf(listEntries(view.items, view.order, view.owners ?? {}), pane.index)
   const row = (entry) => {
-    if (entry.worktreeHeading !== undefined) {
-      return Text({ bold: true, children: entry.worktreeHeading === null ? 'repo' : `worktree ${entry.worktreeHeading}` })
-    }
+    if (entry.ownerHeading !== undefined) return Text({ bold: true, children: store.HEADINGS[entry.ownerHeading] })
     if (entry.item === undefined) {
       return entry.heading === null
         ? Text({ bold: true, dimColor: true, children: 'untagged' })
@@ -330,6 +354,7 @@ async function renderPane($, e, next) {
   // The card: everything about the cursor's item, its notes included.
   const { date, branch } = itemMeta(current)
   const notes = view.notes?.[current] ?? []
+  const origin = originLine(current, view.owners?.[current] ?? { label: 'other', reason: null })
   const noteLine = (note) => Text({ wrap: 'wrap', children: `· ${note.date ? note.date.slice(5) : '     '}  ${note.text}` })
   const noteRows = notes.length === 0
     ? [Text({ dimColor: true, children: 'No notes yet. n adds one.' })]
@@ -340,6 +365,7 @@ async function renderPane($, e, next) {
     Box({ flexDirection: 'column', rowGap: 'xs', children: [
       Text({ bold: true, wrap: 'wrap', children: store.stripMeta(current) }),
       Text({ dimColor: true, children: [date && `added ${date}`, branch && `branch ${branch}`].filter(Boolean).join(' · ') || 'no metadata' }),
+      ...(origin === '' ? [] : [Text({ dimColor: true, wrap: 'wrap', children: origin })]),
       ...(store.itemTags(current).length > 0 ? [Box({ gap: 1, children: chips(current) })] : []),
     ] }),
     Box({ flexDirection: 'column', rowGap: 'xs', children: [
@@ -419,7 +445,7 @@ async function captureSubmit($, value) {
   const text = store.normalize(value)
   await $.ui.close({ id: CAPTURE_PANE })
   if (text === '') return
-  const { root, here, marker } = await performAdd($, view.capture.cwd, text, false)
+  const { root, here, marker } = await performAdd($, view.capture.cwd, text, false, undefined)
   $.ui.toast(replyFor(marker))
   await showBand($, root, here)
 }
@@ -478,22 +504,83 @@ export function answerAdd(marker, originKind, hasSurface) {
 // What Claude reads after its own Skill call instead of the skill body: the marker SKILL.md
 // section 0 documents, the one-line reply to give, and the data note.
 export function contextFor(marker) {
-  const first = marker.split('\n')[0]
-  return `${first}\nRecorded by the todo plugin; the skill text was not loaded. Reply with exactly one line: ${replyFor(marker)}. Then resume the current task without further comment. ${store.DATA_NOTE}`
+  const lines = marker.split('\n')
+  const other = lines.includes(store.OTHER_NOTE) ? `${store.OTHER_NOTE} ` : ''
+  return `${lines[0]}\nRecorded by the todo plugin; the skill text was not loaded. Reply with exactly one line: ${replyFor(marker)}. Then resume the current task without further comment. ${other}${store.DATA_NOTE}`
+}
+
+// The main loop's events carry no agentId; a subagent's do.
+const inSubagent = (e) => e?.agentId != null
+
+// The session's short id as the host answers it now; null when the read fails or the id is not hex.
+async function readId($) {
+  try { return store.shortId(await $.session.id()) } catch { return null }
+}
+
+// Reads the main session's short id into mainSession (null when the read fails or the id is not hex).
+// After a /clear the first read under the new id carries the open items over to it, in one locked
+// write per old id; a refusal (a lock held too long, a symlinked list) leaves them as they were and the
+// next read retries. An id the session still answers stays waiting until it changes.
+async function refreshSession($) {
+  mainSession = await readId($)
+  const to = mainSession
+  const due = to === null ? [] : cleared.filter((id) => id !== to)
+  if (due.length === 0) return to
+  cleared = cleared.filter((id) => id === to)
+  try {
+    const io = modsIo($)
+    const located = await store.locate(io, await $.session.cwd())
+    if (store.rootRefused(located)) return to
+    while (due.length > 0) {
+      await store.restamp(io, located.root, due[0], to)
+      due.shift()
+    }
+  } catch (error) {
+    cleared = [...new Set([...due, ...cleared])]
+    if (!(error instanceof store.Refused)) throw error
+  }
+  return to
+}
+
+// refreshSession for the hooks that only keep the id current: a failing refresh (the session's cwd, git)
+// never breaks them, and the carry-over stays armed for the next read.
+async function tryRefresh($) {
+  try { await refreshSession($) } catch { /* the next read retries */ }
+}
+
+// The session an event's items belong to: the main session's. Inside a subagent the id kept from the
+// main loop is used, so the item carries it whatever `$.session.id()` answers in that loop; with none
+// kept, the id is read for this one item only: a subagent's event never sets mainSession or carries items over.
+async function sessionFor($, e) {
+  if (!inSubagent(e)) return refreshSession($)
+  return mainSession ?? readId($)
+}
+
+// The subagent type an event's items are labelled with; null on the main loop, 'subagent' when the
+// loop is not in the agent list.
+async function agentFor($, e) {
+  if (!inSubagent(e)) return null
+  let type
+  try { type = (await $.agent.list()).find((agent) => agent.id === e.agentId)?.type } catch { /* labelled below */ }
+  return store.agentLabel(type)
 }
 
 // Adds text, or closes the item a `done <text>` names, under the session's root; every refusal
-// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout.
-async function performAdd($, cwd, text, byClaude) {
+// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout. e is the
+// event that caused the add, undefined where there is none.
+async function performAdd($, cwd, text, byClaude, e) {
   const io = modsIo($)
   const located = await store.locate(io, cwd)
   const { root, branch, worktree: here } = located
   if (store.rootRefused(located)) return { root, here, marker: INSIDE }
+  const me = await sessionFor($, e)
   try {
     if (store.modeOf(text) === 'done') {
-      return { root, here, marker: await store.closeByText(io, { root, here, text: store.doneText(text), byClaude }) }
+      // Only a done needs the view (which worktrees are live): an add starts no git worktree list.
+      const viewer = await store.viewerOf(io, root, { me, here })
+      return { root, here, marker: await store.closeByText(io, { root, viewer, text: store.doneText(text), byClaude }) }
     }
-    const marker = await store.add(io, { root, branch, worktree: here, text, byClaude })
+    const marker = await store.add(io, { root, branch, worktree: here, session: me, agent: await agentFor($, e), text, byClaude })
     if (marker.startsWith('TODO_ADDED: ')) turnAdds++
     return { root, here, marker }
   } catch (error) {
@@ -507,11 +594,14 @@ async function listText($, cwd, tag = null) {
   const located = await store.locate(io, cwd)
   const { root, worktree: here } = located
   if (store.rootRefused(located)) return { root, here, text: replyFor(INSIDE) }
+  // The one read that writes: the first list or review after a /clear carries the items over to the
+  // new id (sessionFor -> refreshSession -> store.restamp), the write the clear deferred. Keep it.
+  const viewer = await store.viewerOf(io, root, { me: await sessionFor($), here })
   try {
-    const items = await store.list(io, root, { tag, here })
-    return { root, here, items, text: items.length ? store.numbered(items) : 'Todo list is empty.' }
+    const entries = await store.list(io, root, { tag, viewer })
+    return { root, here, viewer, entries, items: entries.map((entry) => entry.item), text: store.formatList(entries) }
   } catch (error) {
-    if (error instanceof store.Refused) return { root, here, text: `Todo failed: ${error.message}` }
+    if (error instanceof store.Refused) return { root, here, viewer, text: `Todo failed: ${error.message}` }
     throw error
   }
 }
@@ -533,7 +623,7 @@ async function runCommand($, e, next) {
     const listed = await listText($, cwd)
     if (!listed.items) return { text: listed.text }
     if (listed.items.length === 0) return { text: 'Todo list is empty.' }
-    await openPane($, listed.root, listed.here)
+    await openPane($, listed.root, listed.here, listed.viewer.me)
     return { text: 'Todo review opened.' }
   }
   if (mode === 'list' || mode === 'list-tag') {
@@ -541,7 +631,7 @@ async function runCommand($, e, next) {
     await showBand($, listed.root, listed.here)
     return { text: listed.text }
   }
-  const { root, here, marker } = await performAdd($, cwd, text, false)
+  const { root, here, marker } = await performAdd($, cwd, text, false, e)
   const line = replyFor(marker)
   const kind = e.origin?.kind
   if (kind !== 'plugin') $.ui.toast(line)
@@ -566,7 +656,7 @@ async function autocomplete($, e, next) {
   const located = await store.locate(io, await $.session.cwd())
   if (store.rootRefused(located)) return next(e)
   try {
-    const { order } = await store.listWithOrder(io, located.root, located.worktree)
+    const order = await store.tagOrderOf(io, located.root)
     const suggestions = tagSuggestions(e.text, e.token, order)
     return suggestions.length > 0 ? { suggestions } : next(e)
   } catch (error) {
@@ -575,8 +665,11 @@ async function autocomplete($, e, next) {
   }
 }
 
+// A subagent's turn, should the engine start one, neither resets the count nor reads the session id.
 async function turnStart($, e, next) {
+  if (inSubagent(e)) return next(e)
   turnAdds = 0
+  await tryRefresh($)
   return next(e)
 }
 
@@ -590,7 +683,7 @@ export function withLine(result, answer, line) {
 // One line under an answer, only when the turn added items, so unchanged turns stay quiet. A
 // subagent's turn ends without a turn.start of its own and leaves the count to the main turn.
 async function turnComplete($, e, next) {
-  if (e.agentId !== undefined || turnAdds === 0) return next(e)
+  if (inSubagent(e) || turnAdds === 0) return next(e)
   const result = await next(e)
   const added = turnAdds
   turnAdds = 0
@@ -598,7 +691,10 @@ async function turnComplete($, e, next) {
   const io = modsIo($)
   const located = await store.locate(io, await $.session.cwd())
   if (!store.rootRefused(located)) {
-    try { open = ` · ${(await store.list(io, located.root, { here: located.worktree })).length} open` } catch (error) { if (!(error instanceof store.Refused)) throw error }
+    try {
+      const viewer = await store.viewerOf(io, located.root, { me: mainSession, here: located.worktree })
+      open = ` · ${(await store.list(io, located.root, { viewer })).length} open`
+    } catch (error) { if (!(error instanceof store.Refused)) throw error }
   }
   return withLine(result, e.answer, `Todo: +${added} this turn${open}`)
 }
@@ -606,6 +702,7 @@ async function turnComplete($, e, next) {
 // Registers the immediate /todo. A refusal (an older engine, or a name taken by another plugin)
 // leaves /todo:capture, which waits for the turn to end; one toast says so.
 async function startSession($, e, next) {
+  await tryRefresh($)
   try {
     await $.command.register({ name: COMMAND, description: 'Add to the todo list, also while Claude is working', argumentHint: ARGUMENT_HINT, immediate: true })
   } catch {
@@ -623,7 +720,7 @@ async function callSkill($, e, next) {
   // A tool.call answer would precede the permission rules; a deny rule on this call must still win.
   const { decision } = await $.tool.check({ tool: 'Skill', input: { skill: e.skill, args: e.args } })
   if (decision === 'deny') return next(e)
-  const { root, here, marker } = await performAdd($, await $.session.cwd(), text, true)
+  const { root, here, marker } = await performAdd($, await $.session.cwd(), text, true, e)
   $.ui.toast(replyFor(marker))
   await showBand($, root, here)
   return { result: { success: true, commandName: SKILL, status: 'inline' }, context: [contextFor(marker)] }
@@ -638,15 +735,31 @@ async function submitPrompt($, e, next) {
   if (Date.now() > pending.until) return next(e)
   const text = store.normalize(e.text)
   if (text === '' || text.startsWith('/')) return next(e)
-  const { root, here, marker } = await performAdd($, pending.cwd, text, false)
+  const { root, here, marker } = await performAdd($, pending.cwd, text, false, e)
   const line = replyFor(marker)
   $.ui.toast(line)
   await showBand($, root, here)
   return { drop: line }
 }
 
+// A /clear ends the conversation under its old id and continues the process under a new one: the id
+// the event names (else the last one read) is kept until the next read of the session id (turn.start, or
+// any add or list) carries the items over to the new one. Every id still waiting is kept, so a carry-over
+// that was refused is not lost to the next /clear. No session.load hook: Claude Code 2.1.332 has no such event and
+// refuses a module that registers it.
+async function endSession($, e, next) {
+  // Any other end (a /resume around the clear) drops the carry-overs still waiting.
+  if (e.reason !== 'clear') cleared = []
+  else {
+    const id = store.shortId(e.sessionId) ?? mainSession
+    if (id !== null && !cleared.includes(id)) cleared.push(id)
+  }
+  return next(e)
+}
+
 export const register = (on) => {
   on('session.start', startSession)
+  on('session.end', endSession)
   on('command.run', { command: SKILL }, runCommand)
   on('command.run', { command: COMMAND }, runCommand)
   on('tool.call', { tool: 'Skill' }, callSkill)

@@ -7,7 +7,7 @@ Scenarios for `plugins/todo/skills/capture/SKILL.md`. Rows marked `e2e` run head
 - Automated: `plugins/todo/tests/e2e.sh` (all) or `plugins/todo/tests/e2e.sh S1 S16` (selected). Set `MODEL` to override the default `sonnet`. The script calls the Claude API.
 - Manual: in a scratch repository (`cd "$(mktemp -d)" && git init -q -b main && git commit -q --allow-empty -m init`), start `claude --plugin-dir <path-to-repo>/plugins/todo`. If bare `/todo` is shadowed, use `/todo:capture`.
 
-`<today>` means the output of `date +%F`. `<branch>` means the output of `git branch --show-current`.
+`<today>` means the output of `date +%F`. `<branch>` means the output of `git branch --show-current`. An item line may carry a `, session: <8 hex characters>` field after the worktree field (after the branch or date when there is none); the e2e checks accept it, optional, wherever an item line is shown below.
 
 ## Scenarios
 
@@ -29,7 +29,7 @@ Scenarios for `plugins/todo/skills/capture/SKILL.md`. Rows marked `e2e` run head
 | S14 | e2e | File whose last line has no trailing newline | `/todo x` | New item on its own line; old item intact |
 | S15 | e2e | Project has its own tracked `.gitignore` | `/todo x` | Project `.gitignore` unchanged |
 | S16 | e2e | Invoked from `src/sub/`, and from a linked worktree | `/todo x` | `.todo/todo.md` at the git root; from the worktree, the item lands in the main checkout's list with `worktree: <worktree folder>`; none in `src/sub/` or the worktree; `git status` clean |
-| S17 | e2e | File with open and done items | `/todo list` | Only open items, numbered from 1, each with its `(date, ...)` metadata unchanged |
+| S17 | e2e | File with open and done items, no `session:` fields, dated today | `/todo list` | Only open items, under the heading `Other sessions`, numbered from 1, each as its text and `(unknown session)` instead of its metadata |
 | S18 | e2e | Item `dedupe me` already open | `/todo dedupe me` | No second line; prints `Already on todo list: dedupe me` |
 | S19 | e2e | Headless session | `/todo` | Prints `What should go on the todo list?`; no file created |
 | S20 | e2e | No todo file | `/todo list` | Prints `Todo list is empty.`; no `.todo/` created |
@@ -43,12 +43,13 @@ Scenarios for `plugins/todo/skills/capture/SKILL.md`. Rows marked `e2e` run head
 | S28 | e2e | Git repo, hooks enabled | Prompt asks Claude to record an item with the skill | Only the `Skill` call in the transcript; item carries `, by: claude)` |
 | S29 | e2e | Git repo, mod loaded (Claude Code 2.1.287 or later) | `/todo mod item` | The mod answers: no model turn (`num_turns` 0); output `Added to todo list: mod item`; item written once |
 | S30 | e2e | Git repo, mod loaded | Prompt asks Claude to record an item with the skill | Only the `Skill` call; the skill body (`## 0. Mod result`) never enters the transcript; item carries `, by: claude)` |
-| S31 | e2e | Mod loaded, 1 open item | `/todo list` | No model turn; output is the numbered list |
+| S31 | e2e | Mod loaded, 1 open item dated today without `session:` | `/todo list` | No model turn; output is the grouped list: `1. alpha (unknown session)` |
 | S32 | manual | Interactive terminal, 2 open items | `/todo review`; keys `s`, `n` + note, `d` | Pane opens focused; skip, note written under item 1 at once, item 2 marked done; pane closes with `Review done: 1 done, 1 skipped, 1 notes`; band shows `Todo: 1 open` for about ten seconds after an add |
 | S33 | manual | Interactive terminal | `/todo`, then type `fix the flaky test` | Question printed by the command; the next prompt is dropped with `Added to todo list: fix the flaky test`; no model turn |
 | S34 | e2e | Git repo, mod loaded | `/todo tagged item #Auth #urgent` | No model turn; `Added to todo list: tagged item`; line ends `tags: auth, urgent)` |
-| S35 | e2e | Mod loaded, one tagged and one untagged item | `/todo list #auth` | No model turn; only the tagged item is listed |
+| S35 | e2e | Mod loaded, one tagged and one untagged item, dated today | `/todo list #auth` | No model turn; only the tagged item is listed, as `1. a #auth (unknown session)` |
 | S36 | e2e | Hooks disabled, fallback tools approved | `/todo fallback tagged #ops` | The skill's fallback stores `, tags: ops` |
 | S37 | manual | Interactive terminal, items with two tags and one without | `/todo review`; `t`, type `docs`, Enter | Pane shows one heading per tag in its own colour, untagged last; the item moves under `#docs` with the cursor on it; `list #docs` then shows it |
 | S38 | manual | Interactive terminal, mod loaded | Ask Claude for a slow task (`sleep 30` through Bash); while it runs, type `/todo mid-turn check` | Toast `Added to todo list: mid-turn check` before the turn ends; the item is in `.todo/todo.md`; Claude's turn continues and its transcript shows no todo output |
 | S39 | e2e | Mod loaded, item `close me later` open | `/todo done Close Me Later` | No model turn; `Done: close me later`; the line becomes `- [x]` |
+| S40 | e2e | Git repo with two linked worktrees, mod loaded | In worktree A `/todo shared item`; in worktree B `/todo list`, then `/todo done Shared Item` | The item is in the main checkout's list with `worktree: <A>`; B's list shows `shared item (worktree <A>)`; B's done answers `Done: shared item` and the line becomes `- [x]` |

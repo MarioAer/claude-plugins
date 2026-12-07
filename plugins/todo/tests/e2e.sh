@@ -34,6 +34,17 @@ check() {
 }
 
 has_line() { grep -Fxq -- "$2" "$1" 2>/dev/null; }
+# An item line whose metadata may carry a session field (', session: ' and 8 hex characters) after the
+# worktree: item_line <file> <mark: ' ' open, x closed> <text> <metadata before the session> [<metadata after it>]
+item_line() {
+  local text before after
+  text=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"$3")
+  before=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"$4")
+  after=$(sed -E 's/[][\\.*^$+?(){}|\/]/\\&/g' <<<"${5-}")
+  grep -Eq -- "^- \[$2\] $text \($before(, session: [0-9a-f]{8})?$after\)\$" "$1" 2>/dev/null
+}
+has_item() { item_line "$1" ' ' "$2" "$3" "${4-}"; }
+has_closed() { item_line "$1" x "$2" "$3" "${4-}"; }
 line_count() {
   local n
   n=$(grep -c -- "$2" "$1" 2>/dev/null)
@@ -81,7 +92,7 @@ S1() {
   out=$(todo "/todo add tests for parser")
   check "header created" has_line .todo/todo.md "# Todo"
   check ".gitignore contains *" has_line .todo/.gitignore "*"
-  check "item line" has_line .todo/todo.md "- [ ] add tests for parser ($TODAY, branch: main)"
+  check "item line" has_item .todo/todo.md "add tests for parser" "$TODAY, branch: main"
   check "one-line confirmation" contains "$out" "Added to todo list: add tests for parser"
 }
 
@@ -91,7 +102,7 @@ S2() {
   cp .todo/todo.md "$WORK/s2.before"
   todo "/todo second thing" >/dev/null
   check "existing lines unchanged (additions only)" only_additions "$WORK/s2.before" .todo/todo.md
-  check "item appended" has_line .todo/todo.md "- [ ] second thing ($TODAY, branch: main)"
+  check "item appended" has_item .todo/todo.md "second thing" "$TODAY, branch: main"
 }
 
 S3() {
@@ -111,7 +122,7 @@ S4() {
 S5() {
   mkdir -p "$WORK/s5" && cd "$WORK/s5" || return
   todo "/todo x" >/dev/null
-  check "item without branch" has_line .todo/todo.md "- [ ] x ($TODAY)"
+  check "item without branch" has_item .todo/todo.md "x" "$TODAY"
   check ".gitignore created" has_line .todo/.gitignore "*"
 }
 
@@ -127,20 +138,20 @@ S10() {
   # shellcheck disable=SC2016  # the literal text is the point of the test
   local text='fix "quotes" $HOME `tick` & <tag> 100% | pipe'
   todo "/todo $text" >/dev/null
-  check "text stored literally" has_line .todo/todo.md "- [ ] $text ($TODAY, branch: main)"
+  check "text stored literally" has_item .todo/todo.md "$text" "$TODAY, branch: main"
 }
 
 S11() {
   new_repo "$WORK/s11"
   git checkout -q --detach
   todo "/todo x" >/dev/null
-  check "item without branch" has_line .todo/todo.md "- [ ] x ($TODAY)"
+  check "item without branch" has_item .todo/todo.md "x" "$TODAY"
 }
 
 S13() {
   new_repo "$WORK/s13"
   todo "/todo review the auth retry logic" >/dev/null
-  check "added as item" has_line .todo/todo.md "- [ ] review the auth retry logic ($TODAY, branch: main)"
+  check "added as item" has_item .todo/todo.md "review the auth retry logic" "$TODAY, branch: main"
 }
 
 S14() {
@@ -148,7 +159,7 @@ S14() {
   mkdir .todo && printf '# Todo\n\n- [ ] old (2026-01-01)' >.todo/todo.md
   todo "/todo x" >/dev/null
   check "old item intact" has_line .todo/todo.md "- [ ] old (2026-01-01)"
-  check "new item on own line" has_line .todo/todo.md "- [ ] x ($TODAY, branch: main)"
+  check "new item on own line" has_item .todo/todo.md "x" "$TODAY, branch: main"
 }
 
 S15() {
@@ -163,12 +174,12 @@ S16() {
   mkdir -p src/sub && cd src/sub || return
   todo "/todo from subdir" >/dev/null
   cd "$WORK/s16" || return
-  check "file at root (subdir)" has_line .todo/todo.md "- [ ] from subdir ($TODAY, branch: main)"
+  check "file at root (subdir)" has_item .todo/todo.md "from subdir" "$TODAY, branch: main"
   check "no file in subdir" absent src/sub/.todo
   "${G[@]}" worktree add -q "$WORK/s16-wt" -b wt
   cd "$WORK/s16-wt" || return
   todo "/todo from worktree" >/dev/null
-  check "worktree item in the main checkout's list" has_line "$WORK/s16/.todo/todo.md" "- [ ] from worktree ($TODAY, branch: wt, worktree: s16-wt)"
+  check "worktree item in the main checkout's list" has_item "$WORK/s16/.todo/todo.md" "from worktree" "$TODAY, branch: wt, worktree: s16-wt"
   check "no list inside the worktree" absent .todo
   check "worktree status clean" clean_status
 }
@@ -179,16 +190,17 @@ S39() {
   out=$(todo_json "/todo done Close Me Later")
   check "typed done starts no model turn" [ "$(jq -r '.num_turns' <<<"$out")" = "0" ]
   check "done confirms" contains "$(jq -r '.result' <<<"$out")" "Done: close me later"
-  check "item closed" has_line .todo/todo.md "- [x] close me later ($TODAY, branch: main)"
+  check "item closed" has_closed .todo/todo.md "close me later" "$TODAY, branch: main"
 }
 
 S17() {
   new_repo "$WORK/s17"
   git checkout -q -b feature/x
-  mkdir .todo && printf '# Todo\n\n- [ ] open one (2026-01-01, branch: main)\n- [x] done one (2026-01-01)\n- [ ] open two (2026-01-02, branch: main)\n' >.todo/todo.md
+  mkdir .todo && printf '# Todo\n\n- [ ] open one (%s, branch: main)\n- [x] done one (%s)\n- [ ] open two (%s, branch: main)\n' "$TODAY" "$TODAY" "$TODAY" >.todo/todo.md
   out=$(todo "/todo list")
-  check "first open item numbered with metadata" contains "$out" "1. open one (2026-01-01, branch: main)"
-  check "second open item numbered with metadata" contains "$out" "2. open two (2026-01-02, branch: main)"
+  check "heading for items without a session" contains "$out" "Other sessions"
+  check "first open item numbered, origin instead of metadata" contains "$out" "1. open one (unknown session)"
+  check "second open item numbered, origin instead of metadata" contains "$out" "2. open two (unknown session)"
   check "done item hidden" lacks "$out" "done one"
 }
 
@@ -259,14 +271,14 @@ S27() {
   new_repo "$WORK/s27"
   todo "/todo fallback item" --settings '{"disableAllHooks": true}' \
     --allowedTools "Read" "Write" "Edit" "Bash(git rev-parse --show-toplevel)" "Bash(git rev-parse --path-format=absolute --git-common-dir)" "Bash(git branch --show-current)" "Bash(date +%F)" >/dev/null
-  check "fallback adds the item with hooks disabled" has_line .todo/todo.md "- [ ] fallback item ($TODAY, branch: main)"
+  check "fallback adds the item with hooks disabled" has_item .todo/todo.md "fallback item" "$TODAY, branch: main"
 }
 
 S28() {
   new_repo "$WORK/s28"
   calls=$(tool_calls "Use the todo skill to record the item 'self initiated item'. Do nothing else.")
   check "Claude's add makes only the Skill call" [ "$calls" = "Skill" ]
-  check "item carries by: claude" has_line .todo/todo.md "- [ ] self initiated item ($TODAY, branch: main, by: claude)"
+  check "item carries by: claude" has_item .todo/todo.md "self initiated item" "$TODAY, branch: main" ", by: claude"
 }
 
 # --- Mod (Claude Code 2.1.292 or later) ---
@@ -285,15 +297,15 @@ S30() {
   calls=$(jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="tool_use") | .name' <<<"$log")
   check "Claude's add makes only the Skill call" [ "$calls" = "Skill" ]
   check "skill body not loaded" lacks "$log" "## 0. Mod result"
-  check "item carries by: claude" has_line .todo/todo.md "- [ ] mod self item ($TODAY, branch: main, by: claude)"
+  check "item carries by: claude" has_item .todo/todo.md "mod self item" "$TODAY, branch: main" ", by: claude"
 }
 
 S31() {
   new_repo "$WORK/s31"
-  mkdir .todo && printf '# Todo\n\n- [ ] alpha (2026-01-01)\n' >.todo/todo.md
+  mkdir .todo && printf '# Todo\n\n- [ ] alpha (%s)\n' "$TODAY" >.todo/todo.md
   out=$(todo_json "/todo list")
   check "typed list starts no model turn" [ "$(jq -r '.num_turns' <<<"$out")" = "0" ]
-  check "list text" contains "$(jq -r '.result' <<<"$out")" "1. alpha (2026-01-01)"
+  check "list text" contains "$(jq -r '.result' <<<"$out")" "1. alpha (unknown session)"
 }
 
 # --- Tags ---
@@ -303,16 +315,16 @@ S34() {
   out=$(todo_json "/todo tagged item #Auth #urgent")
   check "tagged add starts no model turn" [ "$(jq -r '.num_turns' <<<"$out")" = "0" ]
   check "text confirmed without tags" contains "$(jq -r '.result' <<<"$out")" "Added to todo list: tagged item"
-  check "tags stored" has_line .todo/todo.md "- [ ] tagged item ($TODAY, branch: main, tags: auth, urgent)"
+  check "tags stored" has_item .todo/todo.md "tagged item" "$TODAY, branch: main" ", tags: auth, urgent"
 }
 
 S35() {
   new_repo "$WORK/s35"
-  mkdir .todo && printf '# Todo\n\n- [ ] a (2026-01-01, tags: auth)\n- [ ] b (2026-01-02)\n' >.todo/todo.md
+  mkdir .todo && printf '# Todo\n\n- [ ] a (%s, tags: auth)\n- [ ] b (%s)\n' "$TODAY" "$TODAY" >.todo/todo.md
   out=$(todo_json "/todo list #auth")
   check "filtered list starts no model turn" [ "$(jq -r '.num_turns' <<<"$out")" = "0" ]
-  check "matching item listed" contains "$(jq -r '.result' <<<"$out")" "1. a (2026-01-01, tags: auth)"
-  check "other item absent" lacks "$(jq -r '.result' <<<"$out")" "b (2026-01-02)"
+  check "matching item listed" contains "$(jq -r '.result' <<<"$out")" "1. a #auth (unknown session)"
+  check "other item absent" lacks "$(jq -r '.result' <<<"$out")" "b (unknown session)"
 }
 
 # Hooks disabled: the skill's fallback must store the same tags field.
@@ -320,10 +332,26 @@ S36() {
   new_repo "$WORK/s36"
   todo "/todo fallback tagged #ops" --settings '{"disableAllHooks": true}' \
     --allowedTools "Read" "Write" "Edit" "Bash(git rev-parse --show-toplevel)" "Bash(git rev-parse --path-format=absolute --git-common-dir)" "Bash(git branch --show-current)" "Bash(date +%F)" >/dev/null
-  check "fallback stores the tags field" has_line .todo/todo.md "- [ ] fallback tagged ($TODAY, branch: main, tags: ops)"
+  check "fallback stores the tags field" has_item .todo/todo.md "fallback tagged" "$TODAY, branch: main" ", tags: ops"
 }
 
-ALL=(S1 S2 S3 S4 S5 S8 S10 S11 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S26 S27 S28 S29 S30 S31 S34 S35 S36 S39)
+# An item added in one worktree is listed, and closed, from a second one.
+S40() {
+  new_repo "$WORK/s40"
+  "${G[@]}" worktree add -q "$WORK/s40-a" -b wta
+  "${G[@]}" worktree add -q "$WORK/s40-b" -b wtb
+  cd "$WORK/s40-a" || return
+  todo_json "/todo shared item" >/dev/null
+  check "item in the main checkout's list" has_item "$WORK/s40/.todo/todo.md" "shared item" "$TODAY, branch: wta, worktree: s40-a"
+  cd "$WORK/s40-b" || return
+  out=$(todo_json "/todo list")
+  check "second worktree lists it with its origin" contains "$(jq -r '.result' <<<"$out")" "shared item (worktree s40-a)"
+  out=$(todo_json "/todo done Shared Item")
+  check "second worktree closes it" contains "$(jq -r '.result' <<<"$out")" "Done: shared item"
+  check "item closed in the shared list" has_closed "$WORK/s40/.todo/todo.md" "shared item" "$TODAY, branch: wta, worktree: s40-a"
+}
+
+ALL=(S1 S2 S3 S4 S5 S8 S10 S11 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23 S24 S26 S27 S28 S29 S30 S31 S34 S35 S36 S39 S40)
 [ $# -gt 0 ] && ALL=("$@")
 
 echo "todo e2e: model=$MODEL, $(claude --version 2>/dev/null)"
