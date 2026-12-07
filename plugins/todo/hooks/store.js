@@ -287,8 +287,8 @@ export function originOf(item, owner) {
   return session === null ? 'unknown session' : `session ${session}`
 }
 
-const LABELS = ['mine', 'agent', 'other', 'forgotten']
-const HEADINGS = { mine: 'Mine', agent: 'My subagents', other: 'Other sessions', forgotten: 'Forgotten' }
+export const LABELS = ['mine', 'agent', 'other', 'forgotten']
+export const HEADINGS = { mine: 'Mine', agent: 'My subagents', other: 'Other sessions', forgotten: 'Forgotten' }
 
 // Every open item with its label: mine, my subagents, other sessions, forgotten. Inside other sessions,
 // items of the viewer's own worktree come first (null is the main checkout). File order otherwise.

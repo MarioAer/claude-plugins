@@ -390,7 +390,7 @@ test("a /clear carries the session's items over to its new id at the next turn",
   expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
 })
 
-test('a /clear under a held lock does not throw and leaves the line alone', async ($, on) => {
+test('a /clear under a held lock does not throw, leaves the line alone and carries it over once the lock is gone', async ($, on) => {
   const h = host(on)
   await $.command.run(typed('mine'))
   const before = h.files.get(todoFile())
@@ -402,6 +402,9 @@ test('a /clear under a held lock does not throw and leaves the line alone', asyn
   await h.clock.advance(1_100)
   expect((await started).turnId).toBe('t1')
   expect(h.files.get(todoFile())).toBe(before)
+  h.locks.delete(`${ROOT}/.todo/.lock`)
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
 })
 
 test('a resume leaves the items with the old id', async ($, on) => {
