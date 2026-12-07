@@ -168,12 +168,17 @@ reminder() {
     done
   fi
   if [ "${#others[@]}" -gt 0 ]; then
-    out+=" Other sessions (${#others[@]}):"
-    for text in "${others[@]}"; do
-      [ "$shown" -ge "$MAX_SHOWN" ] && break
-      shown=$((shown + 1))
-      out+=" $shown. $text"
-    done
+    if [ "$shown" -ge "$MAX_SHOWN" ]; then
+      # The cap left this group no texts: only count it, as with Forgotten, instead of a bare heading.
+      out+=" Other sessions: ${#others[@]}."
+    else
+      out+=" Other sessions (${#others[@]}):"
+      for text in "${others[@]}"; do
+        [ "$shown" -ge "$MAX_SHOWN" ] && break
+        shown=$((shown + 1))
+        out+=" $shown. $text"
+      done
+    fi
   fi
   [ "$forgotten" -gt 0 ] && out+=" Forgotten: $forgotten."
   printf '%s' "$out"

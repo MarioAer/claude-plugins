@@ -98,9 +98,24 @@ else
 fi
 
 # Reminder after compact, clear and resume: the open items of the session's view, read-only.
-context_of() { jq -r '.hookSpecificOutput.additionalContext' <<<"$1"; }
-# session_start <session_id> <source> <cwd>
-session_start() { printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"%s","cwd":"%s"}' "$1" "$2" "$3" | bash "$SESSION_HOOK" 2>/dev/null; }
+context_of() {
+  jq -er '.hookSpecificOutput.additionalContext' <<<"$1" || {
+    echo "FAIL context_of: not valid hook JSON: $1" >&2
+    return 1
+  }
+}
+# session_start <session_id> <source> <cwd>: runs the hook into $out and asserts, for every case, that
+# the output is valid JSON; context_of fails loudly (a diagnostic and a non-zero status) on invalid JSON.
+session_start() {
+  out=$(printf '{"session_id":"%s","hook_event_name":"SessionStart","source":"%s","cwd":"%s"}' "$1" "$2" "$3" | bash "$SESSION_HOOK" 2>/dev/null)
+  if jq -e . >/dev/null 2>&1 <<<"$out"; then
+    echo "PASS reminder output is valid JSON ($2 in ${3##*/})"
+    passed=$((passed + 1))
+  else
+    echo "FAIL reminder output is not valid JSON ($2 in ${3##*/}): $out"
+    failed=$((failed + 1))
+  fi
+}
 check_reminder() {
   local label=$1 got=$2 want=$3
   if [ "$got" = "$want" ]; then
@@ -134,43 +149,50 @@ mkdir -p "$RREPO/.todo"
   printf -- '- [x] closed (%s, worktree: a, session: %s)\n' "$TODAY" "$ME"
 } >"$RREPO/.todo/todo.md"
 before=$(cat "$RREPO/.todo/todo.md")
-out=$(session_start $ME startup "$RREPO/.claude/worktrees/a")
+session_start $ME startup "$RREPO/.claude/worktrees/a"
 check_reminder "startup tells the session its id" "$(context_of "$out" | grep -c " Todo session: $ME\.")" 1
 check_reminder "startup adds no reminder" "$(context_of "$out" | grep -c 'Open todo items')" 0
-out=$(session_start $ME compact "$RREPO/.claude/worktrees/a")
+session_start $ME compact "$RREPO/.claude/worktrees/a"
 # shellcheck disable=SC2016  # literal text; the quotes are item text
 check_reminder "compact in a worktree groups mine, subagent, own-worktree others first, others, forgotten counted" \
   "$(context_of "$out" | grep -o 'Open todo items.*')" \
   'Open todo items: yours (2): 1. mine "quoted" 2. sub work Other sessions (4): 3. their a 4. other main 5. their b 6. noted one Forgotten: 2.'
 check_reminder "the session id comes before the reminder" "$(context_of "$out" | grep -c " Todo session: $ME\. Open todo items:")" 1
-check_reminder "reminder output is valid JSON" "$(jq -e . >/dev/null 2>&1 <<<"$out" && echo ok)" ok
-out=$(session_start $ME resume "$RREPO")
+session_start $ME resume "$RREPO"
 check_reminder "resume in the main checkout puts items without a worktree first among others" \
   "$(context_of "$out" | grep -o 'Open todo items.*')" \
   'Open todo items: yours (2): 1. mine "quoted" 2. sub work Other sessions (4): 3. other main 4. noted one 5. their b 6. their a Forgotten: 2.'
 check_reminder "the reminder never writes the file" "$(cat "$RREPO/.todo/todo.md")" "$before"
-out=$(session_start "$OTHER-0000" compact "$RREPO/.claude/worktrees/a")
+session_start "$OTHER-0000" compact "$RREPO/.claude/worktrees/a"
 check_reminder "another session owns its items whatever their age or worktree" \
   "$(context_of "$out" | grep -o 'Open todo items.*')" \
   'Open todo items: yours (5): 1. other main 2. gone one 3. their b 4. their a 5. stale one Other sessions (3): 6. mine "quoted" 7. sub work 8. noted one'
-out=$(session_start not-a-hex-id compact "$RREPO/.claude/worktrees/a")
+session_start not-a-hex-id compact "$RREPO/.claude/worktrees/a"
 check_reminder "a non-hex session id adds no id line" "$(context_of "$out" | grep -c 'Todo session:')" 0
 check_reminder "a non-hex session id owns nothing" "$(context_of "$out" | grep -c 'yours')" 0
-out=$(session_start 1A2B3C4D compact "$RREPO/.claude/worktrees/a")
+session_start 1A2B3C4D compact "$RREPO/.claude/worktrees/a"
 check_reminder "an uppercase session id adds no id line" "$(context_of "$out" | grep -c 'Todo session:')" 0
 {
   printf '# Todo\n\n'
   for n in 1 2 3 4 5 6 7 8 9; do printf -- '- [ ] item %s (%s, session: %s)\n' "$n" "$TODAY" "$ME"; done
   printf -- '- [ ] elsewhere (%s, session: %s)\n' "$TODAY" "$OTHER"
 } >"$RREPO/.todo/todo.md"
-out=$(session_start $ME clear "$RREPO")
+session_start $ME clear "$RREPO"
 check_reminder "nine own items list eight, with the full counts" "$(context_of "$out" | grep -o 'Open todo items.*')" \
-  'Open todo items: yours (9): 1. item 1 2. item 2 3. item 3 4. item 4 5. item 5 6. item 6 7. item 7 8. item 8 Other sessions (1):'
+  'Open todo items: yours (9): 1. item 1 2. item 2 3. item 3 4. item 4 5. item 5 6. item 6 7. item 7 8. item 8 Other sessions: 1.'
+{
+  printf '# Todo\n\n'
+  for n in 1 2 3 4 5 6 7 8; do printf -- '- [ ] item %s (%s, session: %s)\n' "$n" "$TODAY" "$ME"; done
+  printf -- '- [ ] elsewhere 1 (%s, session: %s)\n- [ ] elsewhere 2 (%s, session: %s)\n- [ ] old (2026-01-01)\n' "$TODAY" "$OTHER" "$TODAY" "$OTHER"
+} >"$RREPO/.todo/todo.md"
+session_start $ME clear "$RREPO"
+check_reminder "a group the cap leaves without texts is counted, not headed, like Forgotten" "$(context_of "$out" | grep -o 'Open todo items.*')" \
+  'Open todo items: yours (8): 1. item 1 2. item 2 3. item 3 4. item 4 5. item 5 6. item 6 7. item 7 8. item 8 Other sessions: 2. Forgotten: 1.'
 printf '# Todo\n\n- [ ] only mine (%s, session: %s)\n- [ ] old (2026-01-01)\n' "$TODAY" "$ME" >"$RREPO/.todo/todo.md"
-out=$(session_start $ME clear "$RREPO")
+session_start $ME clear "$RREPO"
 check_reminder "only the groups with items appear" "$(context_of "$out" | grep -o 'Open todo items.*')" \
   'Open todo items: yours (1): 1. only mine Forgotten: 1.'
-out=$(session_start $ME compact "$WORK/fresh")
+session_start $ME compact "$WORK/fresh"
 check_reminder "no todo file adds no reminder" "$(context_of "$out" | grep -c 'Open todo items')" 0
 check_reminder "the id line stays without a todo file" "$(context_of "$out" | grep -c " Todo session: $ME\.")" 1
 # shellcheck disable=SC2016  # literal text the rule must contain
@@ -200,6 +222,15 @@ check_text "hooks.json registers no prompt or tool hook" bash -c '! grep -Eq "Us
 check_text "fallback.md locates the main checkout" grep -Fq 'git rev-parse --path-format=absolute --git-common-dir' "$ROOT/skills/capture/fallback.md"
 check_text "fallback.md writes the worktree field" grep -Fq ', worktree: ' "$ROOT/skills/capture/fallback.md"
 check_text "fallback.md has a Done section" grep -q '^## Done' "$ROOT/skills/capture/fallback.md"
+# 0.9: session ownership in the skill texts, the README and the release.
+check_text "fallback.md writes the session field" grep -Fq ', session: ' "$ROOT/skills/capture/fallback.md"
+check_text "fallback.md reads the Todo session line" grep -Fq 'Todo session:' "$ROOT/skills/capture/fallback.md"
+check_text "fallback.md traces a cross-session close" grep -Fq 'done by claude, session ' "$ROOT/skills/capture/fallback.md"
+# shellcheck disable=SC2016  # $1 expands in the child shell
+check_text "fallback.md matches done against every open item" bash -c '! grep -Fq "Among the open items of the view" "$1"' _ "$ROOT/skills/capture/fallback.md"
+check_text "SKILL.md forbids writing the todo files through Bash" grep -Fq 'through Bash' "$ROOT/skills/capture/SKILL.md"
+check_text "README.md has the 0.9 section" grep -Fq '## Changes in 0.9' "$ROOT/README.md"
+check_text "plugin.json version is 0.9.0" grep -Fq '"version": "0.9.0"' "$ROOT/.claude-plugin/plugin.json"
 check_text "SKILL.md knows TODO_DONE" grep -Fq 'TODO_DONE' "$ROOT/skills/capture/SKILL.md"
 # shellcheck disable=SC2016  # $1 expands in the child shell
 check_text "SKILL.md drops the hook-only markers" bash -c '! grep -Eq "TODO_(REVIEW|LIST|EMPTY)" "$1"' _ "$ROOT/skills/capture/SKILL.md"
