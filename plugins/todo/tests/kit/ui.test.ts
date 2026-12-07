@@ -384,7 +384,8 @@ each('done on a line that vanished reports it, writes nothing, keeps the pane op
 })
 
 each('an add while the pane is open refreshes its rows and keeps the cursor', async (surface, $, on) => {
-  const { ui } = await review(surface, $, on)
+  // The items are this session's, so the add lands after them; the view lists the session's own items first.
+  const { ui } = await review(surface, $, on, TWO.replace(/\)\n/g, ', session: 1a2b3c4d)\n'))
   await ui.press({ key: 'down' })
   await $.command.run(typed('gamma'))
   expect(await texts(ui)).toContain('  3. gamma')

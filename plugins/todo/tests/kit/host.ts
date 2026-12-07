@@ -11,6 +11,7 @@ const pad = (n: number) => String(n).padStart(2, '0')
 const now = new Date()
 export const TODAY = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 export const ROOT = '/repo'
+export const SESSION = '1a2b3c4d-0000-4000-8000-000000000000'
 
 export type HostGit = {
   top: string
@@ -26,6 +27,8 @@ export type HostOptions = {
   surfaces?: ('terminal' | 'desktop' | 'vscode' | 'mobile')[]
   toolCheck?: 'allow' | 'deny'
   refuseRegister?: boolean
+  sessionId?: string                          // what session.id answers; default SESSION
+  agents?: { id: string, type: string }[]     // what agent.list answers
   core?: Record<string, (e: any) => unknown>
 }
 export type Host = {
@@ -37,6 +40,9 @@ export type Host = {
   closed: string[]
   registered: { name: string }[]
   reachedCore: string[]
+  locks: Map<string, number>   // held lock directories → when taken; a test sets one to hold a lock
+  sessionId: string    // what session.id answers; a test changes it mid-run, as a /clear does
+  agents: { id: string, type: string }[]   // what agent.list answers
   clock: MockClock
 }
 
@@ -51,6 +57,7 @@ const EMPTY: Record<string, (e: any) => unknown> = {
   'tool.call': () => ({ result: {} }),
   'turn.start': (e) => ({ turnId: e.turnId }),
   'turn.complete': (e) => ({ text: e.answer }),
+  'session.end': (e) => ({ sessionId: e.sessionId }),
 }
 
 export function host(on: On, options: HostOptions = {}): Host {
@@ -60,7 +67,7 @@ export function host(on: On, options: HostOptions = {}): Host {
   const surfaces: string[] = [...(options.surfaces ?? ['terminal'])]
   const files = new Map<string, string>(Object.entries(options.files ?? {}))
   const locks = new Map<string, number>()   // lock path → when mkdir took it, as store.js reads it: Date.now()
-  const h: Host = { files, links, surfaces, toasts: [], opened: [], closed: [], registered: [], reachedCore: [], clock: mock.clock(on) }
+  const h: Host = { files, links, surfaces, toasts: [], opened: [], closed: [], registered: [], reachedCore: [], locks, sessionId: options.sessionId ?? SESSION, agents: [...(options.agents ?? [])], clock: mock.clock(on) }
 
   const main = git ? git.main ?? git.top : ROOT
   // The HEAD file `git rev-parse --git-path HEAD` names: the main checkout's, or a linked worktree's.
@@ -71,6 +78,8 @@ export function host(on: On, options: HostOptions = {}): Host {
 
   on('session.cwd', () => ({ value: cwd }))
   on('session.surfaces', () => ({ value: surfaces }))
+  on('session.id', () => ({ value: h.sessionId }))
+  on('agent.list', () => ({ value: h.agents }))
 
   on('fs.read', ($, e, next) => {
     const text = files.get(e.path)
@@ -155,3 +164,6 @@ export const typed = (args: string, command = 'todo:capture'): object => ({
   origin: { kind: 'composer' },
   presentation: { isFullscreen: false, columns: 80 },
 })
+
+// The input of a session.end for `reason`, ending the session `sessionId`.
+export const ended = (reason: string, sessionId = SESSION): object => ({ reason, sessionId, resume: { id: sessionId } })

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { host, typed, todoFile, TODAY, ROOT } from './host'
+import { host, typed, ended, todoFile, TODAY, ROOT } from './host'
 
 const prompt = (text: string, kind = 'composer') => ({ text, wait: false, origin: { kind } })
 const skillCall = (skill: string, args: string) => ({ tool: 'Skill', tool_use_id: 'toolu_1', skill, args })
@@ -9,6 +9,8 @@ const turn = { text: 'go', turnId: 't1' }
 // The declaration requires answer, durationMs and isAborted on turn.complete; the old fake took a bare { reason, turnId }.
 const done = { reason: 'answer', turnId: 't1', answer: '', durationMs: 0, isAborted: false }
 const worktree = '/repo/.claude/worktrees/wt'
+// The short form of the host's default session id, which every item added in these tests carries.
+const SID = '1a2b3c4d'
 
 test('typed add writes the line, toasts and answers without reaching core', async ($, on) => {
   const h = host(on)
@@ -16,7 +18,7 @@ test('typed add writes the line, toasts and answers without reaching core', asyn
   expect(out.text).toBe('Added to todo list: add tests for parser')
   expect(h.reachedCore).toEqual([])
   expect(h.toasts).toEqual(['Added to todo list: add tests for parser'])
-  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] add tests for parser \\(${TODAY}, branch: main\\)\\n$`))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] add tests for parser \\(${TODAY}, branch: main, session: ${SID}\\)\\n$`))
 })
 
 test('typed duplicate and refusal answer with their lines', async ($, on) => {
@@ -31,7 +33,7 @@ test('typed list answers the numbered items or the empty line', async ($, on) =>
   host(on)                                    // holds no todo file: fs.read must reject
   expect((await $.command.run(typed('list'))).text).toBe('Todo list is empty.')
   await $.command.run(typed('one')); await $.command.run(typed('two'))
-  expect((await $.command.run(typed('LIST'))).text).toBe(`1. one (${TODAY}, branch: main)\n2. two (${TODAY}, branch: main)`)
+  expect((await $.command.run(typed('LIST'))).text).toBe('1. one\n2. two')
 })
 
 test('a session directory inside .git is refused in every mode', async ($, on) => {
@@ -43,8 +45,8 @@ test('a session directory inside .git is refused in every mode', async ($, on) =
 test('a worktree under .claude adds and lists', async ($, on) => {
   const h = host(on, { cwd: worktree, git: { top: worktree, main: ROOT, branch: 'wt', worktrees: [worktree] } })
   await $.command.run(typed('x'))
-  expect((await $.command.run(typed('list'))).text).toBe(`1. x (${TODAY}, branch: wt, worktree: wt)`)
-  expect(h.files.get(todoFile())).toMatch(/- \[ \] x \(.*, worktree: wt\)\n$/)   // the list lives in the main checkout
+  expect((await $.command.run(typed('list'))).text).toBe('1. x')
+  expect(h.files.get(todoFile())).toMatch(/- \[ \] x \(.*, worktree: wt, session: 1a2b3c4d\)\n$/)   // the list lives in the main checkout
 })
 
 test('other commands pass through untouched', async ($, on) => {
@@ -60,7 +62,7 @@ test("Claude's add is answered with the Skill result shape, context and by: clau
   expect(out.result).toEqual({ success: true, commandName: 'todo:capture', status: 'inline' })
   expect(out.context).toHaveLength(1)
   expect(out.context![0].startsWith('TODO_ADDED: check  flaky retry\n')).toBe(true)
-  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] check  flaky retry \\(${TODAY}, branch: main, by: claude\\)\\n$`))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] check  flaky retry \\(${TODAY}, branch: main, session: ${SID}, by: claude\\)\\n$`))
   expect(h.toasts).toEqual(['Added to todo list: check  flaky retry'])
 })
 
@@ -142,14 +144,14 @@ test('typed tagged add stores the tags and confirms the text without them', asyn
   const h = host(on)
   const out = await $.command.run(typed('fix login #Auth #urgent'))
   expect(out.text).toBe('Added to todo list: fix login')
-  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] fix login \\(${TODAY}, branch: main, tags: auth, urgent\\)\\n$`))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] fix login \\(${TODAY}, branch: main, session: ${SID}, tags: auth, urgent\\)\\n$`))
   expect((await $.command.run(typed('#only'))).text).toBe('Todo failed: the item has no text')
 })
 
 test('typed list #tag filters; an unknown tag is empty; list #a b is an add', async ($, on) => {
   const h = host(on)
   await $.command.run(typed('one #auth')); await $.command.run(typed('two #build'))
-  expect((await $.command.run(typed('list #AUTH'))).text).toBe(`1. one (${TODAY}, branch: main, tags: auth)`)
+  expect((await $.command.run(typed('list #AUTH'))).text).toBe('1. one #auth')
   expect((await $.command.run(typed('list #docs'))).text).toBe('Todo list is empty.')
   await $.command.run(typed('list #a b'))
   expect(h.files.get(todoFile())).toMatch(/- \[ \] list #a b \(/)
@@ -159,7 +161,7 @@ test("Claude's tagged add puts tags after by: claude; list #tag from the Skill t
   const h = host(on)
   const out = await $.tool.call(skillCall('todo:capture', 'check retry #flaky'))
   expect(out.context![0].startsWith('TODO_ADDED: check retry\n')).toBe(true)
-  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] check retry \\(${TODAY}, branch: main, by: claude, tags: flaky\\)\\n$`))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] check retry \\(${TODAY}, branch: main, session: ${SID}, by: claude, tags: flaky\\)\\n$`))
   expect(h.reachedCore).toEqual([])
   await $.tool.call(skillCall('todo:capture', 'list #flaky'))
   expect(h.reachedCore).toEqual(['tool.call'])
@@ -283,7 +285,7 @@ test('typed /todo done closes the item and toasts Done', async ($, on) => {
   const out = await $.command.run(typed('done Fix Login'))
   expect(out.text).toBe('Done: fix login')
   expect(h.toasts.at(-1)).toBe('Done: fix login')
-  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[x\\] fix login \\(${TODAY}, branch: main\\)\\n$`))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[x\\] fix login \\(${TODAY}, branch: main, session: ${SID}\\)\\n$`))
 })
 
 test("Claude's done is answered with TODO_DONE context and a done by claude note", async ($, on) => {
@@ -333,4 +335,88 @@ test('host: a lock taken a moment ago is not stale', async ($, on) => {
   await h.clock.advance(50)
   await adds
   expect(items()).toEqual(['one', 'two'])
+})
+
+// Session ownership: the line carries the session and subagent, the list shows every session's items, a clear keeps them.
+const NEW_ID = '9f8e7d6c-0000-4000-8000-000000000000'
+const wtA = '/repo/.claude/worktrees/a'
+const wtB = '/repo/.claude/worktrees/b'
+const inA = { cwd: wtA, git: { top: wtA, main: ROOT, branch: 'a', worktrees: [wtA, wtB] } }
+const OTHER = `# Todo\n\n- [ ] fix login (${TODAY}, worktree: b, session: aaaaaaaa)\n`
+
+test('a typed add writes the session; an id that is not hex writes no owner field', async ($, on) => {
+  const h = host(on, { sessionId: 't' })
+  await $.command.run(typed('no owner'))
+  expect(h.files.get(todoFile())).toMatch(new RegExp(`- \\[ \\] no owner \\(${TODAY}, branch: main\\)\\n$`))
+})
+
+test("Claude's add from a subagent writes its type; an unlisted subagent is 'subagent'", async ($, on) => {
+  const h = host(on, { agents: [{ id: 'ag1', type: 'Explore' }] })
+  await $.tool.call({ ...skillCall('todo:capture', 'from explore'), agentId: 'ag1' })
+  await $.tool.call({ ...skillCall('todo:capture', 'from unknown'), agentId: 'ag2' })
+  const file = h.files.get(todoFile())!
+  expect(file).toContain(`- [ ] from explore (${TODAY}, branch: main, session: ${SID}, agent: Explore, by: claude)\n`)
+  expect(file).toContain(`- [ ] from unknown (${TODAY}, branch: main, session: ${SID}, agent: subagent, by: claude)\n`)
+})
+
+test('a subagent call carries the id read at session.start whatever the host answers inside it', async ($, on) => {
+  const h = host(on, { agents: [{ id: 'ag1', type: 'Explore' }] })
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: true })
+  h.sessionId = NEW_ID
+  await $.tool.call({ ...skillCall('todo:capture', 'inside'), agentId: 'ag1' })
+  expect(h.files.get(todoFile())).toContain(`- [ ] inside (${TODAY}, branch: main, session: ${SID}, agent: Explore, by: claude)\n`)
+})
+
+test("/todo list shows another worktree's item under Other sessions and /todo done closes it", async ($, on) => {
+  const h = host(on, { ...inA, files: { [todoFile()]: OTHER } })
+  expect((await $.command.run(typed('list'))).text).toBe('Other sessions\n1. fix login (worktree b)')
+  expect((await $.command.run(typed('done fix login'))).text).toBe('Done: fix login')
+  expect(h.files.get(todoFile())).toBe(OTHER.replace('- [ ]', '- [x]'))
+})
+
+test("Claude's done of another session's item says so in its context", async ($, on) => {
+  const h = host(on, { ...inA, files: { [todoFile()]: OTHER } })
+  const out = await $.tool.call(skillCall('todo:capture', 'done fix login'))
+  expect(out.context![0]).toContain("Closed another session's item.")
+  expect(h.files.get(todoFile())).toContain(`- [x] fix login (${TODAY}, worktree: b, session: aaaaaaaa)\n  - ${TODAY}: done by claude, session ${SID}\n`)
+})
+
+test("a /clear carries the session's items over to its new id at the next turn", async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  await $.session.end(ended('clear'))
+  h.sessionId = NEW_ID
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toContain(`- [ ] mine (${TODAY}, branch: main, session: 9f8e7d6c)\n`)
+})
+
+test('a /clear under a held lock does not throw and leaves the line alone', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  const before = h.files.get(todoFile())
+  h.locks.set(`${ROOT}/.todo/.lock`, Date.now())
+  await $.session.end(ended('clear'))
+  h.sessionId = NEW_ID
+  const started = $.turn.start(turn)
+  await h.clock.settle()
+  await h.clock.advance(1_100)
+  expect((await started).turnId).toBe('t1')
+  expect(h.files.get(todoFile())).toBe(before)
+})
+
+test('a resume leaves the items with the old id', async ($, on) => {
+  const h = host(on)
+  await $.command.run(typed('mine'))
+  const before = h.files.get(todoFile())
+  await $.session.end(ended('resume'))
+  h.sessionId = NEW_ID
+  await $.turn.start(turn)
+  expect(h.files.get(todoFile())).toBe(before)
+})
+
+test("the turn line counts every session's open items", async ($, on) => {
+  host(on, { files: { [todoFile()]: OTHER } })
+  await $.turn.start(turn)
+  await $.command.run(slash('mine'))
+  expect((await $.turn.complete(done)).text).toBe('Todo: +1 this turn · 2 open')
 })

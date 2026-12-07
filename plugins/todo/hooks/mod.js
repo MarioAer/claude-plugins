@@ -22,7 +22,12 @@ let warned = false
 // Items added since the current turn started, for the line under its answer.
 let turnAdds = 0
 
-export function resetCapture() { capture = null; warned = false; turnAdds = 0 }
+// The main session's short id as last read (null when unknown), and the id a /clear ended under until
+// the items are carried over to the new one. Subagents' items are stamped with the main session's id.
+let mainSession = null
+let clearedFrom = null
+
+export function resetCapture() { capture = null; warned = false; turnAdds = 0; mainSession = null; clearedFrom = null }
 
 // What the band and the pane draw from. Written only from events, never while drawing.
 const BAND_MS = 10000
@@ -69,9 +74,11 @@ export function scopeBlocks(items, order, here) {
   return scopes.map((worktree) => ({ worktree, groups: arrange(items.filter((item) => store.itemWorktree(item) === worktree), order) }))
 }
 
-// The view's items (display order), tag order and notes from a fresh read.
-async function loadView(io, root, here) {
-  const { items, order, notes } = await store.listWithOrder(io, root, here)
+// The view's items (display order), tag order and notes from a fresh read: every open item, whoever's.
+async function loadView(io, root, { me, here }) {
+  const viewer = await store.viewerOf(io, root, { me, here })
+  const { entries, order, notes } = await store.listWithOrder(io, root, viewer)
+  const items = entries.map((entry) => entry.item)
   return { items: scopeBlocks(items, order, here).flatMap((b) => b.groups.flatMap((g) => g.items)), order, notes }
 }
 
@@ -82,7 +89,7 @@ export function summary(pane) {
 // Refreshes the open items and shows the band for BAND_MS; a timer redraws once it lapses.
 async function showBand($, root, here) {
   let loaded = { items: [], order: [], notes: {} }
-  try { loaded = await loadView(modsIo($), root, here) } catch { /* the refusal was already reported */ }
+  try { loaded = await loadView(modsIo($), root, { me: mainSession, here }) } catch { /* the refusal was already reported */ }
   // An open pane keeps its cursor, clamped to the fresh list; an emptied list ends the review.
   const before = await getView($)
   const pane = before.pane && loaded.items.length > 0 ? { ...before.pane, index: Math.min(before.pane.index, loaded.items.length - 1) } : null
@@ -113,7 +120,7 @@ const WINDOW = 10
 const NARROW = 60
 
 async function openPane($, root, here) {
-  const loaded = await loadView(modsIo($), root, here)
+  const loaded = await loadView(modsIo($), root, { me: mainSession, here })
   const pane = { index: 0, noteFor: null, tagsFor: null, draft: null, lastDone: null, done: 0, notes: 0, retagged: 0 }
   await setView($, (view) => ({ ...view, root, here, ...loaded, pane }))
   await $.ui.open({ id: PANE, title: 'Todo review', focus: true, closeOnEscape: true })
@@ -126,7 +133,7 @@ async function refreshPane($, keep, counts = {}) {
   const view = await getView($)
   if (view.pane === null) return
   let loaded = { items: view.items, order: view.order, notes: view.notes }
-  try { loaded = await loadView(modsIo($), view.root, view.here) } catch { /* keep what was shown */ }
+  try { loaded = await loadView(modsIo($), view.root, { me: mainSession, here: view.here }) } catch { /* keep what was shown */ }
   const pane = { ...view.pane, ...counts, noteFor: null, tagsFor: null, draft: null }
   if (loaded.items.length === 0) {
     await setView($, (v) => ({ ...v, ...loaded, pane: null }))
@@ -420,7 +427,7 @@ async function captureSubmit($, value) {
   const text = store.normalize(value)
   await $.ui.close({ id: CAPTURE_PANE })
   if (text === '') return
-  const { root, here, marker } = await performAdd($, view.capture.cwd, text, false)
+  const { root, here, marker } = await performAdd($, view.capture.cwd, text, false, undefined)
   $.ui.toast(replyFor(marker))
   await showBand($, root, here)
 }
@@ -479,26 +486,68 @@ export function answerAdd(marker, originKind, hasSurface) {
 // What Claude reads after its own Skill call instead of the skill body: the marker SKILL.md
 // section 0 documents, the one-line reply to give, and the data note.
 export function contextFor(marker) {
-  const first = marker.split('\n')[0]
-  return `${first}\nRecorded by the todo plugin; the skill text was not loaded. Reply with exactly one line: ${replyFor(marker)}. Then resume the current task without further comment. ${store.DATA_NOTE}`
+  const lines = marker.split('\n')
+  const other = lines.includes(store.OTHER_NOTE) ? `${store.OTHER_NOTE} ` : ''
+  return `${lines[0]}\nRecorded by the todo plugin; the skill text was not loaded. Reply with exactly one line: ${replyFor(marker)}. Then resume the current task without further comment. ${other}${store.DATA_NOTE}`
+}
+
+// The main loop's events carry no agentId; a subagent's do.
+const inSubagent = (e) => e?.agentId != null
+
+// Reads the main session's short id into mainSession (null when the read fails or the id is not hex).
+// After a /clear the first read under the new id carries the open items over to it, in one locked
+// write; a refusal (a lock held too long, a symlinked list) leaves them as they were.
+async function refreshSession($) {
+  try { mainSession = store.shortId(await $.session.id()) } catch { mainSession = null }
+  if (clearedFrom === null || mainSession === null || clearedFrom === mainSession) return mainSession
+  const from = clearedFrom
+  clearedFrom = null
+  try {
+    const io = modsIo($)
+    const located = await store.locate(io, await $.session.cwd())
+    if (!store.rootRefused(located)) await store.restamp(io, located.root, from, mainSession)
+  } catch (error) {
+    if (!(error instanceof store.Refused)) throw error
+  }
+  return mainSession
+}
+
+// The session an event's items belong to: the main session's. Inside a subagent the id kept from the
+// main loop is used, so the item carries it whatever `$.session.id()` answers in that loop.
+async function sessionFor($, e) {
+  if (!inSubagent(e)) return refreshSession($)
+  return mainSession ?? refreshSession($)
+}
+
+// The subagent type an event's items are labelled with; null on the main loop, 'subagent' when the
+// loop is not in the agent list.
+async function agentFor($, e) {
+  if (!inSubagent(e)) return null
+  let type
+  try { type = (await $.agent.list()).find((agent) => agent.id === e.agentId)?.type } catch { /* labelled below */ }
+  return store.agentLabel(type)
 }
 
 // Adds text, or closes the item a `done <text>` names, under the session's root; every refusal
-// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout.
-async function performAdd($, cwd, text, byClaude) {
+// becomes a TODO_FAILED marker. here is the session's worktree, null in the main checkout; viewer is
+// the viewing session as the store reads it (null where nothing was read). e is the event that caused
+// the add, undefined where there is none.
+async function performAdd($, cwd, text, byClaude, e) {
   const io = modsIo($)
   const located = await store.locate(io, cwd)
   const { root, branch, worktree: here } = located
-  if (store.rootRefused(located)) return { root, here, marker: INSIDE }
+  if (store.rootRefused(located)) return { root, here, viewer: null, marker: INSIDE }
+  const me = await sessionFor($, e)
+  const viewer = await store.viewerOf(io, root, { me, here })
   try {
     if (store.modeOf(text) === 'done') {
-      return { root, here, marker: await store.closeByText(io, { root, here, text: store.doneText(text), byClaude }) }
+      return { root, here, viewer, marker: await store.closeByText(io, { root, viewer, text: store.doneText(text), byClaude }) }
     }
-    const marker = await store.add(io, { root, branch, worktree: here, text, byClaude })
+    const marker = await store.add(io, { root, branch, worktree: here, session: me, agent: await agentFor($, e), text, byClaude })
     if (marker.startsWith('TODO_ADDED: ')) turnAdds++
-    return { root, here, marker }
+    return { root, here, viewer, marker }
   } catch (error) {
-    if (error instanceof store.Refused) return { root, here, marker: `TODO_FAILED: ${error.message}` }
+    if (error instanceof store.Refused) return { root, here, viewer, marker: `TODO_FAILED: ${error.message}` }
     throw error
   }
 }
@@ -508,11 +557,12 @@ async function listText($, cwd, tag = null) {
   const located = await store.locate(io, cwd)
   const { root, worktree: here } = located
   if (store.rootRefused(located)) return { root, here, text: replyFor(INSIDE) }
+  const viewer = await store.viewerOf(io, root, { me: await sessionFor($), here })
   try {
-    const items = await store.list(io, root, { tag, here })
-    return { root, here, items, text: items.length ? store.numbered(items) : 'Todo list is empty.' }
+    const entries = await store.list(io, root, { tag, viewer })
+    return { root, here, viewer, entries, items: entries.map((entry) => entry.item), text: store.formatList(entries) }
   } catch (error) {
-    if (error instanceof store.Refused) return { root, here, text: `Todo failed: ${error.message}` }
+    if (error instanceof store.Refused) return { root, here, viewer, text: `Todo failed: ${error.message}` }
     throw error
   }
 }
@@ -542,7 +592,7 @@ async function runCommand($, e, next) {
     await showBand($, listed.root, listed.here)
     return { text: listed.text }
   }
-  const { root, here, marker } = await performAdd($, cwd, text, false)
+  const { root, here, marker } = await performAdd($, cwd, text, false, e)
   const line = replyFor(marker)
   const kind = e.origin?.kind
   if (kind !== 'plugin') $.ui.toast(line)
@@ -567,7 +617,9 @@ async function autocomplete($, e, next) {
   const located = await store.locate(io, await $.session.cwd())
   if (store.rootRefused(located)) return next(e)
   try {
-    const { order } = await store.listWithOrder(io, located.root, located.worktree)
+    // The tag order does not depend on the labels, so the viewer needs no worktree listing.
+    const viewer = { me: mainSession, here: located.worktree, live: null, today: io.today() }
+    const { order } = await store.listWithOrder(io, located.root, viewer)
     const suggestions = tagSuggestions(e.text, e.token, order)
     return suggestions.length > 0 ? { suggestions } : next(e)
   } catch (error) {
@@ -578,6 +630,7 @@ async function autocomplete($, e, next) {
 
 async function turnStart($, e, next) {
   turnAdds = 0
+  await refreshSession($)
   return next(e)
 }
 
@@ -599,7 +652,10 @@ async function turnComplete($, e, next) {
   const io = modsIo($)
   const located = await store.locate(io, await $.session.cwd())
   if (!store.rootRefused(located)) {
-    try { open = ` · ${(await store.list(io, located.root, { here: located.worktree })).length} open` } catch (error) { if (!(error instanceof store.Refused)) throw error }
+    try {
+      const viewer = await store.viewerOf(io, located.root, { me: mainSession, here: located.worktree })
+      open = ` · ${(await store.list(io, located.root, { viewer })).length} open`
+    } catch (error) { if (!(error instanceof store.Refused)) throw error }
   }
   return withLine(result, e.answer, `Todo: +${added} this turn${open}`)
 }
@@ -607,6 +663,7 @@ async function turnComplete($, e, next) {
 // Registers the immediate /todo. A refusal (an older engine, or a name taken by another plugin)
 // leaves /todo:capture, which waits for the turn to end; one toast says so.
 async function startSession($, e, next) {
+  await refreshSession($)
   try {
     await $.command.register({ name: COMMAND, description: 'Add to the todo list, also while Claude is working', argumentHint: ARGUMENT_HINT, immediate: true })
   } catch {
@@ -624,7 +681,7 @@ async function callSkill($, e, next) {
   // A tool.call answer would precede the permission rules; a deny rule on this call must still win.
   const { decision } = await $.tool.check({ tool: 'Skill', input: { skill: e.skill, args: e.args } })
   if (decision === 'deny') return next(e)
-  const { root, here, marker } = await performAdd($, await $.session.cwd(), text, true)
+  const { root, here, marker } = await performAdd($, await $.session.cwd(), text, true, e)
   $.ui.toast(replyFor(marker))
   await showBand($, root, here)
   return { result: { success: true, commandName: SKILL, status: 'inline' }, context: [contextFor(marker)] }
@@ -639,15 +696,25 @@ async function submitPrompt($, e, next) {
   if (Date.now() > pending.until) return next(e)
   const text = store.normalize(e.text)
   if (text === '' || text.startsWith('/')) return next(e)
-  const { root, here, marker } = await performAdd($, pending.cwd, text, false)
+  const { root, here, marker } = await performAdd($, pending.cwd, text, false, e)
   const line = replyFor(marker)
   $.ui.toast(line)
   await showBand($, root, here)
   return { drop: line }
 }
 
+// A /clear ends the conversation under its old id and continues the process under a new one: the id
+// it ended under is kept until the next read of the session id (turn.start, or any add or list) carries
+// the items over to the new one. No session.load hook: Claude Code 2.1.332 has no such event and
+// refuses a module that registers it.
+async function endSession($, e, next) {
+  if (e.reason === 'clear') clearedFrom = mainSession ?? store.shortId(e.sessionId)
+  return next(e)
+}
+
 export const register = (on) => {
   on('session.start', startSession)
+  on('session.end', endSession)
   on('command.run', { command: SKILL }, runCommand)
   on('command.run', { command: COMMAND }, runCommand)
   on('tool.call', { tool: 'Skill' }, callSkill)

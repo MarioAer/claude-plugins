@@ -438,8 +438,16 @@ test('closeByText by claude closes an item of another worktree and session, and 
 
 test('closeByText by claude without a session id of its own notes only done by claude', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] other (2026-01-01, session: aaaaaaaa)\n')
-  await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'other', byClaude: true })
+  assert.equal(await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'other', byClaude: true }), `TODO_DONE: other\n${OTHER_NOTE}\n${DATA_NOTE}`)
   assert.equal(await read(dir), '# Todo\n\n- [x] other (2026-01-01, session: aaaaaaaa)\n  - 2026-01-01: done by claude\n')
+})
+
+test('closeByText closes an item whose label is forgotten', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo'))
+  await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] old (2026-01-01, session: aaaaaaaa)\n')
+  const viewer = { me: 'bbbbbbbb', here: null, live: null, today: '2026-03-01' }
+  assert.equal(await closeByText(io(), { root: dir, viewer, text: 'old', byClaude: false }), `TODO_DONE: old\n${DATA_NOTE}`)
+  assert.equal(await read(dir), '# Todo\n\n- [x] old (2026-01-01, session: aaaaaaaa)\n')
 })
 
 test('closeByText by the user closes an item of another worktree with no note and no warning', async () => {
@@ -475,6 +483,18 @@ test('restamp writes nothing for a null or equal id or when nothing matches', as
   assert.equal(await restamp(spy, dir, 'aaaaaaaa', null), 0)
   assert.equal(await restamp(spy, dir, 'aaaaaaaa', 'aaaaaaaa'), 0)
   assert.equal(await restamp(spy, dir, 'cccccccc', 'bbbbbbbb'), 0)
+  assert.deepEqual(writes, [])
+  assert.equal(await read(dir), file)
+})
+
+test('restamp with a non-hex id returns 0 and writes nothing', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo'))
+  const file = '# Todo\n\n- [ ] a (2026-01-01, session: aaaaaaaa)\n'
+  await writeFile(join(dir, '.todo/todo.md'), file)
+  const writes = []
+  const spy = { ...io(), write: async (path, text) => { writes.push(path); return io().write(path, text) } }
+  assert.equal(await restamp(spy, dir, 'aaaaaaaa', 'XYZ'), 0)
+  assert.equal(await restamp(spy, dir, 'XYZ', 'bbbbbbbb'), 0)
   assert.deepEqual(writes, [])
   assert.equal(await read(dir), file)
 })
