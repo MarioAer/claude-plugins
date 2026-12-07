@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalize, modeOf, openItems, stripMeta, numbered, HEADER, META } from '../../hooks/store.js'
+import { normalize, modeOf, openItems, stripMeta, numbered, HEADER, META, itemSession, itemAgent, itemDate, shortId, agentLabel } from '../../hooks/store.js'
 
 test('normalize replaces CR and LF with spaces and trims', () => {
   assert.equal(normalize('  a\r\nb\nc  '), 'a  b c')
@@ -482,4 +482,49 @@ test('a removed worktree named like the main checkout is closed', async () => {
   execFileSync('git', ['-C', dir, 'worktree', 'add', '-q', '-b', 'twin', wt])
   execFileSync('git', ['-C', dir, 'worktree', 'remove', wt])
   assert.equal((await liveWorktrees(nodeIo(), dir)).has('proj'), false)
+})
+
+test('owner fields parse in the fixed order and keep text-like fields as text', () => {
+  const full = 'fix it (2026-12-07, branch: f/x, worktree: w, session: 1a2b3c4d, agent: Explore, by: claude, tags: a, b)'
+  assert.equal(itemSession(full), '1a2b3c4d')
+  assert.equal(itemAgent(full), 'Explore')
+  assert.equal(itemDate(full), '2026-12-07')
+  assert.equal(itemWorktree(full), 'w')
+  assert.deepEqual(itemTags(full), ['a', 'b'])
+  assert.equal(stripMeta(full), 'fix it')
+  const inText = 'note, session: 1a2b3c4d (2026-12-07)'
+  assert.equal(itemSession(inText), null)
+  assert.equal(stripMeta(inText), 'note, session: 1a2b3c4d')
+  assert.equal(itemSession('x (2026-12-07, session: XYZ)'), null)
+})
+
+test('shortId and agentLabel', () => {
+  assert.equal(shortId('1A2B3C4D-aaaa'), '1a2b3c4d')
+  assert.equal(shortId('1a2b3c4d-5e6f-7a8b'), '1a2b3c4d')
+  assert.equal(shortId('t'), null)
+  assert.equal(shortId(undefined), null)
+  assert.equal(agentLabel('impeccable:reviewer'), 'impeccable:reviewer')
+  assert.equal(agentLabel('a, b)'), 'a b')
+  assert.equal(agentLabel(''), 'subagent')
+  assert.equal(agentLabel(7), 'subagent')
+})
+
+test('add stamps session and agent; setTags and promotion keep them', async () => {
+  const dir = await scratch()
+  const owner = { root: dir, branch: 'main', session: '1a2b3c4d', agent: 'Explore', byClaude: true }
+  await add(io(), { ...owner, text: 'one #t' })
+  const one = '- [ ] one (2026-01-01, branch: main, session: 1a2b3c4d, agent: Explore, by: claude, tags: t)'
+  assert.ok((await read(dir)).endsWith(`${one}\n`))
+  assert.equal(await setTags(io(), dir, one.slice(6), ['u']), one.slice(6).replace('tags: t', 'tags: u'))
+  assert.match(await read(dir), /agent: Explore, by: claude, tags: u\)\n$/)
+  await add(io(), { root: dir, branch: 'main', agent: 'Explore', text: 'two', byClaude: true })
+  await add(io(), { ...owner, text: 'three', byClaude: false })
+  await add(io(), { ...owner, session: 'nothex', text: 'four' })
+  await add(io(), { ...owner, worktree: 'w', text: 'five #question' })
+  await add(io(), { ...owner, worktree: 'v', text: 'five' })
+  const lines = (await read(dir)).split('\n')
+  assert.ok(lines.includes('- [ ] two (2026-01-01, branch: main, by: claude)'))
+  assert.ok(lines.includes('- [ ] three (2026-01-01, branch: main, session: 1a2b3c4d)'))
+  assert.ok(lines.includes('- [ ] four (2026-01-01, branch: main, by: claude)'))
+  assert.ok(lines.includes('- [ ] five (2026-01-01, branch: main, session: 1a2b3c4d, agent: Explore, by: claude, tags: question)'))
 })

@@ -232,7 +232,8 @@ async function tagsAction($, value) {
 export function itemMeta(item) {
   const match = store.META.exec(item)
   if (!match) return { date: null, branch: null }
-  return { date: match[0].slice(2, 12), branch: match[1] ? match[1].slice(', branch: '.length) : null }
+  const { date, branch } = match.groups
+  return { date, branch: branch ? branch.slice(', branch: '.length) : null }
 }
 
 // List entries in display order, headings included, and the cursor's entry. Exported for tests.
