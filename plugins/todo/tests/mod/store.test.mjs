@@ -393,7 +393,7 @@ test('a prunable worktree counts as removed', async () => {
 })
 
 // done mode.
-import { closeByText, doneText } from '../../hooks/store.js'
+import { closeByText, doneText, restamp, OTHER_NOTE } from '../../hooks/store.js'
 
 test('modeOf selects done only with text after it', () => {
   assert.equal(modeOf('done fix login'), 'done')
@@ -403,39 +403,98 @@ test('modeOf selects done only with text after it', () => {
 })
 
 const DONE_FILE = '# Todo\n\n- [ ] Fix login (2026-01-01, branch: a, worktree: a)\n  - 2026-01-01: n\n- [ ] other (2026-01-01, worktree: b)\n- [ ] repo item (2026-01-01, tags: question)\n'
-const offlineIo = () => ({ ...io(), run: async (argv, init) => (argv[0] === 'git' ? { exitCode: 128, stdout: '', stderr: '' } : io().run(argv, init)) })
+const DONE_VIEWER = { me: null, here: 'a', live: null, today: '2026-01-01' }
 
 test('closeByText by claude marks the item done with a note', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), DONE_FILE)
-  assert.equal(await closeByText(offlineIo(), { root: dir, here: 'a', text: 'fix LOGIN', byClaude: true }), `TODO_DONE: Fix login\n${DATA_NOTE}`)
+  assert.equal(await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'fix LOGIN', byClaude: true }), `TODO_DONE: Fix login\n${DATA_NOTE}`)
   assert.equal(await read(dir), '# Todo\n\n- [x] Fix login (2026-01-01, branch: a, worktree: a)\n  - 2026-01-01: n\n  - 2026-01-01: done by claude\n- [ ] other (2026-01-01, worktree: b)\n- [ ] repo item (2026-01-01, tags: question)\n')
 })
 
 test('closeByText by the user adds no note', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), DONE_FILE)
-  await closeByText(offlineIo(), { root: dir, here: null, text: 'repo item', byClaude: false })
+  await closeByText(io(), { root: dir, viewer: { ...DONE_VIEWER, here: null }, text: 'repo item', byClaude: false })
   assert.match(await read(dir), /- \[x\] repo item \(2026-01-01, tags: question\)\n$/)
 })
 
 test('closeByText with no match fails and writes nothing', async () => {
   const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), DONE_FILE)
-  assert.equal(await closeByText(offlineIo(), { root: dir, here: 'a', text: 'nope', byClaude: true }), 'TODO_FAILED: no open item matches: nope')
-  assert.equal(await read(dir), DONE_FILE)
-})
-
-test('closeByText does not match an item of another worktree', async () => {
-  const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), DONE_FILE)
-  assert.equal(await closeByText(offlineIo(), { root: dir, here: 'a', text: 'other', byClaude: false }), 'TODO_FAILED: no open item matches: other')
+  assert.equal(await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'nope', byClaude: true }), 'TODO_FAILED: no open item matches: nope')
   assert.equal(await read(dir), DONE_FILE)
 })
 
 test('closeByText on a missing file fails without creating it', async () => {
   const dir = await scratch()
-  assert.equal(await closeByText(offlineIo(), { root: dir, here: null, text: 'x', byClaude: false }), 'TODO_FAILED: no open item matches: x')
+  assert.equal(await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'x', byClaude: false }), 'TODO_FAILED: no open item matches: x')
   await assert.rejects(access(join(dir, '.todo/todo.md')))
 })
 
-test('a removed worktree named like the main checkout is closed', async () => {
+test('closeByText by claude closes an item of another worktree and session, and says so', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] other (2026-01-01, worktree: b, session: aaaaaaaa)\n')
+  const viewer = { me: 'bbbbbbbb', here: 'a', live: new Set(['a', 'b']), today: '2026-01-01' }
+  assert.equal(await closeByText(io(), { root: dir, viewer, text: 'other', byClaude: true }), `TODO_DONE: other\n${OTHER_NOTE}\n${DATA_NOTE}`)
+  assert.equal(await read(dir), '# Todo\n\n- [x] other (2026-01-01, worktree: b, session: aaaaaaaa)\n  - 2026-01-01: done by claude, session bbbbbbbb\n')
+})
+
+test('closeByText by claude without a session id of its own notes only done by claude', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), '# Todo\n\n- [ ] other (2026-01-01, session: aaaaaaaa)\n')
+  await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'other', byClaude: true })
+  assert.equal(await read(dir), '# Todo\n\n- [x] other (2026-01-01, session: aaaaaaaa)\n  - 2026-01-01: done by claude\n')
+})
+
+test('closeByText by the user closes an item of another worktree with no note and no warning', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo')); await writeFile(join(dir, '.todo/todo.md'), DONE_FILE)
+  assert.equal(await closeByText(io(), { root: dir, viewer: DONE_VIEWER, text: 'other', byClaude: false }), `TODO_DONE: other\n${DATA_NOTE}`)
+  assert.match(await read(dir), /- \[x\] other \(2026-01-01, worktree: b\)\n- \[ \] repo item/)
+})
+
+test('closeByText closes my item before an unowned one of the same text', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo'))
+  const file = '# Todo\n\n- [ ] same (2026-01-01, branch: x)\n- [ ] same (2026-01-01, session: aaaaaaaa)\n'
+  await writeFile(join(dir, '.todo/todo.md'), file)
+  const viewer = { me: 'aaaaaaaa', here: null, live: null, today: '2026-01-01' }
+  assert.equal(await closeByText(io(), { root: dir, viewer, text: 'same', byClaude: true }), `TODO_DONE: same\n${DATA_NOTE}`)
+  assert.equal(await read(dir), '# Todo\n\n- [ ] same (2026-01-01, branch: x)\n- [x] same (2026-01-01, session: aaaaaaaa)\n  - 2026-01-01: done by claude\n')
+})
+
+test('restamp moves the open lines of one session to another and nothing else', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo'))
+  const file = '# Todo\n\n- [ ] a (2026-01-01, worktree: w, session: aaaaaaaa, agent: Explore, by: claude, tags: t)\n  - 2026-01-01: n\n- [x] b (2026-01-01, session: aaaaaaaa)\n- [ ] c (2026-01-01, session: aaaaaaaa)\n- [ ] says session: aaaaaaaa (2026-01-01, session: cccccccc)\n- [ ] d (2026-01-01)\n'
+  await writeFile(join(dir, '.todo/todo.md'), file)
+  assert.equal(await restamp(io(), dir, 'aaaaaaaa', 'bbbbbbbb'), 2)
+  assert.equal(await read(dir), file.replace('worktree: w, session: aaaaaaaa', 'worktree: w, session: bbbbbbbb').replace('- [ ] c (2026-01-01, session: aaaaaaaa)', '- [ ] c (2026-01-01, session: bbbbbbbb)'))
+})
+
+test('restamp writes nothing for a null or equal id or when nothing matches', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo'))
+  const file = '# Todo\n\n- [ ] a (2026-01-01, session: aaaaaaaa)\n'
+  await writeFile(join(dir, '.todo/todo.md'), file)
+  const writes = []
+  const spy = { ...io(), write: async (path, text) => { writes.push(path); return io().write(path, text) } }
+  assert.equal(await restamp(spy, dir, null, 'bbbbbbbb'), 0)
+  assert.equal(await restamp(spy, dir, 'aaaaaaaa', null), 0)
+  assert.equal(await restamp(spy, dir, 'aaaaaaaa', 'aaaaaaaa'), 0)
+  assert.equal(await restamp(spy, dir, 'cccccccc', 'bbbbbbbb'), 0)
+  assert.deepEqual(writes, [])
+  assert.equal(await read(dir), file)
+})
+
+test('restamp under a held lock refuses and leaves the file unchanged', async () => {
+  const dir = await scratch(); await mkdir(join(dir, '.todo/.lock'), { recursive: true })
+  const file = '# Todo\n\n- [ ] a (2026-01-01, session: aaaaaaaa)\n'
+  await writeFile(join(dir, '.todo/todo.md'), file)
+  await assert.rejects(restamp(io(), dir, 'aaaaaaaa', 'bbbbbbbb'), (e) => e instanceof Refused)
+  assert.equal(await read(dir), file)
+  await rmdir(join(dir, '.todo/.lock'))
+})
+
+test('restamp on a missing file returns 0 and creates nothing', async () => {
+  const dir = await scratch()
+  assert.equal(await restamp(io(), dir, 'aaaaaaaa', 'bbbbbbbb'), 0)
+  await assert.rejects(access(join(dir, '.todo')))
+})
+
+test('a removed worktree named like the main checkout is not live', async () => {
   const base = await scratch(); const dir = join(base, 'proj'); await mkdir(dir)
   gitInit(dir); execFileSync('git', ['-C', dir, ...G, 'commit', '-q', '--allow-empty', '-m', 'init'])
   const wt = join(base, 'other/proj')
@@ -600,10 +659,9 @@ test('formatList: the spec example, all-mine, and empty', () => {
 })
 
 test('viewerOf reads the live worktrees and today from io', async () => {
-  const dir = await scratch(); const wt = repoWithWorktree(dir, 'live')
+  const dir = await scratch(); repoWithWorktree(dir, 'live')
   const v = await viewerOf(nodeIo({ today: '2026-12-07' }), dir, { me: 'aaaaaaaa', here: 'live' })
   assert.deepEqual([v.me, v.here, v.today, [...v.live]], ['aaaaaaaa', 'live', '2026-12-07', ['live']])
-  assert.ok(wt)
   const failing = { ...io(), run: async () => ({ exitCode: 128, stdout: '', stderr: '' }) }
   assert.equal((await viewerOf(failing, dir, { me: null, here: null })).live, null)
 })
